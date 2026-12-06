@@ -70,7 +70,7 @@
     "invitationRevoked": "Η πρόσκληση ανακλήθηκε"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "Εκτέλεση έκδοσης {{version}}",
     "versionLabel": "Έκδοση {{version}}",
     "updateAvailable": "Διαθέσιμη ενημέρωση",
@@ -3003,7 +3003,7 @@
     "show": "Εμφάνιση τιμών"
   },
   "setup": {
-    "title": "Καλώς ήρθατε στο Securo",
+    "title": "Καλώς ήρθατε στο Hearth",
     "description": "Δημιουργήστε τον λογαριασμό διαχειριστή σας για να ξεκινήσετε.",
     "confirmPassword": "Επιβεβαίωση κωδικού πρόσβασης",
     "createAdmin": "Δημιουργία λογαριασμού διαχειριστή",

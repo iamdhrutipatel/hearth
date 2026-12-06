@@ -70,7 +70,7 @@
     "invitationRevoked": "Invitación revocada"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "Ejecutando la versión {{version}}",
     "versionLabel": "Versión {{version}}",
     "updateAvailable": "Actualización disponible",
@@ -3012,7 +3012,7 @@
     "show": "Mostrar valores"
   },
   "setup": {
-    "title": "Bienvenido a Securo",
+    "title": "Bienvenido a Hearth",
     "description": "Crea tu cuenta de administrador para comenzar.",
     "confirmPassword": "Confirmar contraseña",
     "createAdmin": "Crear cuenta de administrador",

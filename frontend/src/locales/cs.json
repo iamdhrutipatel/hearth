@@ -70,7 +70,7 @@
     "invitationRevoked": "Pozvánka zrušena"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "Spuštěná verze {{version}}",
     "versionLabel": "Verze {{version}}",
     "updateAvailable": "Dostupná aktualizace",
@@ -3173,7 +3173,7 @@
     "show": "Zobrazit hodnoty"
   },
   "setup": {
-    "title": "Vítejte v Securo",
+    "title": "Vítejte v Hearth",
     "description": "Začněte vytvořením účtu administrátora.",
     "confirmPassword": "Potvrdit heslo",
     "createAdmin": "Vytvořit účet administrátora",

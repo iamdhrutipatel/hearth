@@ -70,7 +70,7 @@
     "invitationRevoked": "ההזמנה בוטלה"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "גרסה פעילה {{version}}",
     "versionLabel": "גרסה {{version}}",
     "updateAvailable": "עדכון זמין",
@@ -3026,7 +3026,7 @@
     "show": "הצגת ערכים"
   },
   "setup": {
-    "title": "ברוכים הבאים ל-Securo",
+    "title": "ברוכים הבאים ל-Hearth",
     "description": "צרו חשבון מנהל כדי להתחיל.",
     "confirmPassword": "אימות סיסמה",
     "createAdmin": "יצירת חשבון מנהל",

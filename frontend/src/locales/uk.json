@@ -70,7 +70,7 @@
     "invitationRevoked": "Запрошення відкликано"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "Запущено версію {{version}}",
     "versionLabel": "Версія {{version}}",
     "updateAvailable": "Доступне оновлення",
@@ -3042,7 +3042,7 @@
     "show": "Показати суми"
   },
   "setup": {
-    "title": "Ласкаво просимо до Securo",
+    "title": "Ласкаво просимо до Hearth",
     "description": "Створіть обліковий запис адміністратора, щоб почати.",
     "confirmPassword": "Підтвердьте пароль",
     "createAdmin": "Створити обліковий запис адміністратора",

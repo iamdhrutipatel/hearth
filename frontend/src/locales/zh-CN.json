@@ -70,7 +70,7 @@
     "invitationRevoked": "邀请已撤销"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "当前运行版本 {{version}}",
     "versionLabel": "版本 {{version}}",
     "updateAvailable": "有可用更新",
@@ -3003,7 +3003,7 @@
     "show": "显示金额"
   },
   "setup": {
-    "title": "欢迎使用 Securo",
+    "title": "欢迎使用 Hearth",
     "description": "创建管理员账号以开始使用。",
     "confirmPassword": "确认密码",
     "createAdmin": "创建管理员账号",

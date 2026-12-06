@@ -70,7 +70,7 @@
     "invitationRevoked": "Meghívó visszavonva"
   },
   "app": {
-    "name": "Securo",
+    "name": "Hearth",
     "versionAriaLabel": "Futó verzió: {{version}}",
     "versionLabel": "Verzió: {{version}}",
     "updateAvailable": "Frissítés érhető el",
@@ -3003,7 +3003,7 @@
     "show": "Értékek megjelenítése"
   },
   "setup": {
-    "title": "Üdvözöl a Securo",
+    "title": "Üdvözöl a Hearth",
     "description": "Hozd létre az adminisztrátori fiókodat a kezdéshez.",
     "confirmPassword": "Jelszó megerősítése",
     "createAdmin": "Adminisztrátori fiók létrehozása",
