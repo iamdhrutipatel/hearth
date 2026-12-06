@@ -47,6 +47,12 @@ fork `gh` may pick the parent. Issues are disabled on `iamdhrutipatel/hearth`.
 The `pr-preparation` skill automates these steps and reads its project rules
 from `.pr-preparation.yml`.
 
+A PR that adds a hearth-only feature, for example something for the household,
+also adds a bullet to "What Hearth adds" in `README.md` in the same PR, so the
+README stays an accurate list of what this fork does beyond Securo. Put the
+feature in new hearth-only files where you can, and keep edits to Securo's own
+files small.
+
 Open a PR to Securo only when the user asks for it: branch from `main`, then
 PR to `securo-finance/securo:main`. That PR is public. It must not contain
 hearth-only commits or files, such as this file or `.pr-preparation.yml`.
