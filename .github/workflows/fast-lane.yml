@@ -127,6 +127,7 @@ jobs:
     # A comment can only matter when it carries the verdict marker, so the
     # ordinary conversation on a pull request does not start a run.
     if: >-
+      github.repository == 'securo-finance/securo' &&
       vars.FAST_LANE != 'off' &&
       (github.event_name != 'issue_comment' ||
        contains(github.event.comment.body, '<!-- fast-lane: approve -->'))

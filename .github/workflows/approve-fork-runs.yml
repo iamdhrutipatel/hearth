@@ -59,7 +59,7 @@ concurrency:
 
 jobs:
   approve:
-    if: vars.APPROVE_FORK_RUNS != 'off'
+    if: github.repository == 'securo-finance/securo' && vars.APPROVE_FORK_RUNS != 'off'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v9

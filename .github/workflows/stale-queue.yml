@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
   sweep:
-    if: vars.STALE_QUEUE != 'off'
+    if: github.repository == 'securo-finance/securo' && vars.STALE_QUEUE != 'off'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v9

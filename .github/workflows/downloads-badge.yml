@@ -8,6 +8,7 @@ on:
 jobs:
   update-badge:
     name: Update Downloads Badge
+    if: github.repository == 'securo-finance/securo'
     runs-on: ubuntu-latest
     steps:
       - name: Fetch GHCR download counts
