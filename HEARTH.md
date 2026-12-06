@@ -1,0 +1,138 @@
+# hearth: instructions for AI assistants
+
+hearth is `iamdhrutipatel/hearth`, a personal fork of `securo-finance/securo`.
+This folder is both the development clone and the install that runs the live
+finance app.
+
+`AGENTS.md` belongs to Securo and changes with its releases, so it is kept
+unedited apart from a pointer to this file (see Fork changes to Securo
+files). Where the two differ, this file wins. In particular, `AGENTS.md`
+sections about branches, PR flow, upstream sync and checks do not apply here.
+Its feature map and the rules the code keeps still apply.
+
+## Safety note: live data cutover pending
+
+> The live database was created by Lovenest code, so it has Lovenest-only
+> migrations applied. This branch does not contain those migrations. Do not
+> run `docker compose up --build` and do not start any `alembic` migration
+> from this branch against the live `securo_*` volumes until the user has
+> approved and completed the data cutover plan. The previous Lovenest-based
+> history is kept on an archive branch.
+
+## Branches and remotes
+
+| Branch | Role | Changes only by |
+| --- | --- | --- |
+| `hearth` | Default branch, the code the app runs | A merged PR |
+| `main` | Mirror of `securo-finance/securo:main` | Fast-forward from `upstream/main` |
+
+| Remote | Repository |
+| --- | --- |
+| `origin` | `iamdhrutipatel/hearth` |
+| `upstream` | `securo-finance/securo` |
+
+Pass `--repo` to every `gh` command: no default repository is set, and in a
+fork `gh` may pick the parent. Issues are disabled on `iamdhrutipatel/hearth`.
+
+## Making a change
+
+1. Branch from an up-to-date `hearth` as `<type>/<short-description>`, for
+   example `fix/dashboard-chart-axis`.
+2. Commit with a Conventional Commit subject, for example
+   `docs: add hearth instructions`. Add no AI attribution: no
+   `Co-Authored-By` trailer and no "Generated with" line.
+3. Run the checks in `.pr-preparation.yml` for the areas you changed.
+4. Push to `origin` and open a PR into `iamdhrutipatel/hearth:hearth`.
+
+The `pr-preparation` skill automates these steps and reads its project rules
+from `.pr-preparation.yml`.
+
+Open a PR to Securo only when the user asks for it: branch from `main`, then
+PR to `securo-finance/securo:main`. That PR is public. It must not contain
+hearth-only commits or files, such as this file or `.pr-preparation.yml`.
+
+## Checks
+
+The `checks` in `.pr-preparation.yml` mirror `.github/workflows/hearth-ci.yml`.
+Backend `pytest` runs only in CI, because it needs the Postgres service the
+workflow starts. `uv` may be missing; ask before installing it.
+
+## Updating from upstream
+
+1. Fast-forward the mirror:
+
+   ```bash
+   git fetch upstream && git fetch origin
+   git switch main && git merge --ff-only upstream/main && git push origin main
+   ```
+
+2. Merge `main` into `hearth` through a PR, using a merge commit (not squash
+   or rebase) so later syncs stay conflict-free:
+
+   ```bash
+   git switch hearth && git pull --ff-only origin hearth
+   git switch -c chore/sync-securo-YYYYMMDD
+   git merge main
+   git push -u origin HEAD
+   gh pr create --repo iamdhrutipatel/hearth --base hearth --head chore/sync-securo-YYYYMMDD
+   ```
+
+3. After the PR merges, the user decides when to back up and rebuild the
+   running app:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml exec -T db pg_dump -U postgres -Fc securo \
+     > ~/hearth-backups/db-before-update-$(date +%Y%m%d-%H%M).dump
+   git switch hearth && git pull --ff-only origin hearth
+   docker compose -f docker-compose.prod.yml up -d --build
+   docker compose -f docker-compose.prod.yml ps
+   ```
+
+   The rebuild runs database migrations. Previous images stay tagged by
+   version, so a rollback is possible; restoring a backup needs the user's
+   approval. Do not run step 3 while the Safety note above is in force.
+
+## Fork changes to Securo files
+
+hearth keeps its edits to Securo's files to these few places so that syncs
+merge cleanly. Put new hearth-only content in hearth-only files instead.
+
+| File | hearth change |
+| --- | --- |
+| `README.md` | Rewritten for Hearth (about 70 lines changed): Hearth name, attribution to Securo, honest "what Hearth adds", build-from-source quickstart, branch model. On a sync, take Securo's README changes only where they affect the feature list or setup text |
+| `CONTRIBUTING.md` | Hearth name, an "About This Fork" section, clone URL, branch-from-`hearth` step and a few wording tweaks; the rest is Securo's text |
+| `AGENTS.md` | Pointer to this file on the first line |
+| `.gitignore` | Local-only ignores appended at the end |
+| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.25.0-hearth` and `hearth-frontend:0.25.0-hearth`; project name stays `securo` |
+| `frontend/index.html` | App name `Hearth` in `<title>` and the name meta tags |
+| `frontend/public/manifest.json` | `name` and `short_name` are `Hearth` |
+| `frontend/src/components/auth-brand-panel.tsx` | Login side panel shows `t('app.name')` instead of the literal `Securo` (one line) |
+| `frontend/src/components/command-palette.tsx` | Command palette footer shows `t('app.name')` instead of the literal `Securo` (one line) |
+| `frontend/src/locales/*.json` | `app.name` is `Hearth`, and `setup.title` welcomes to Hearth |
+| `.github/` | CI, issue and PR template adjustments for this repository (Hearth CI is in the Hearth-only `.github/workflows/hearth-ci.yml`) |
+
+If a sync conflicts on one of these lines, keep Securo's other changes and
+reapply the hearth change. If Securo adds a language file, set its `app.name`
+and `setup.title` the same way. Hearth-only files are `HEARTH.md`,
+`.pr-preparation.yml`, `docs/hearth-branch-workflow.html`,
+`.github/workflows/hearth-ci.yml`, `.github/CODEOWNERS` and
+`.github/ISSUE_TEMPLATE/config.yml`. A visual summary of the branch model and
+the flows above is in `docs/hearth-branch-workflow.html`.
+
+## Safety
+
+- Run `docker compose up`, `build`, `down`, `restart` or `stop`, or any
+  `alembic` migration, only when the user asks. Rebuild only from `hearth`.
+- Keep the Compose project name `securo`: it names the `securo_*` volumes
+  that hold all app data (database, attachments and agent knowledge).
+- Never read `.env` values, the live database or `~/hearth-backups/` without
+  the user's permission. Never commit them.
+- Never change `SECRET_KEY` in `.env`: it encrypts the stored bank connection
+  tokens.
+- Write account numbers as `XXXX` in commits, PRs and logs.
+
+## Local environment
+
+- Docker Desktop. Shells that don't load `~/.zprofile` need
+  `/Applications/Docker.app/Contents/Resources/bin` on `PATH`.
+- GitHub access uses HTTPS through `gh auth git-credential`; SSH isn't set up.

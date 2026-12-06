@@ -1,3 +1,5 @@
+> **hearth fork:** read [HEARTH.md](HEARTH.md) first. It overrides this file where they differ, including the branches, PR and sync flows and checks.
+
 # Securo
 
 An open-source, self-hosted personal finance manager. This file is for contributors and their coding agents: the rules the code keeps and where each feature lives. Start with `README.md` and `CONTRIBUTING.md`. The reasons behind the rules are in `docs/adr/` (cited below as ADR NNNN); read the ones that touch the area you are changing.

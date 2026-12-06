@@ -1,11 +1,34 @@
-# Contributing to Securo
+# Contributing to Hearth
 
-Thanks for your interest in contributing to Securo! This guide will help you get started.
+Thanks for your interest in contributing to Hearth! This guide will help you get started.
+
+## About This Fork
+
+Hearth is a personal fork of [Securo](https://github.com/securo-finance/securo), the self-hosted
+personal finance app. It tracks upstream Securo closely and adds only the Hearth branding, a
+build-from-source production deployment, and the fork workflow documented in [HEARTH.md](HEARTH.md).
+The application itself is Securo's work; for questions about how the core app works, the upstream
+repository and [docs](https://docs.usesecuro.com/) are the source of truth.
+
+### Branch model
+
+- **`main`** is an exact mirror of `securo-finance/securo:main`. Nobody commits to it or opens PRs
+  against it; it only fast-forwards from upstream.
+- **`hearth`** is the default and working branch. Hearth PRs target `hearth`.
+
+### Where changes go
+
+- Changes specific to Hearth: branch from `hearth` and open a PR into `iamdhrutipatel/hearth:hearth`.
+- Bug fixes and features that would help Securo in general belong upstream: branch from a clean
+  `main` and open a PR to [`securo-finance/securo`](https://github.com/securo-finance/securo)
+  following its contribution process, without Hearth-only files or commits.
+
+The fork workflow, including syncing from upstream, is in [HEARTH.md](HEARTH.md).
 
 ## Getting Started
 
 1. Fork the repository
-2. Clone your fork: `git clone https://github.com/your-username/securo.git`
+2. Clone your fork: `git clone https://github.com/your-username/hearth.git`
 3. Start the stack: `docker compose up --build`
    - The backend image uses `RUN --mount` (a dependency cache), which needs BuildKit. Docker Engine 23+ and Docker Desktop use it by default, and Podman supports it too. The legacy builder (`DOCKER_BUILDKIT=0`) fails on it; unset that variable to build.
 4. Open [http://localhost:3000](http://localhost:3000)
@@ -14,7 +37,7 @@ Thanks for your interest in contributing to Securo! This guide will help you get
 
 New here? The smoothest first contribution is a small, self-contained one:
 
-- Browse the [open issues](https://github.com/securo-finance/securo/issues), especially those labeled `good first issue` or `help wanted`, and pick something that already has a clear scope.
+- Browse Securo's [open issues](https://github.com/securo-finance/securo/issues), especially those labeled `good first issue` or `help wanted`, and pick something that already has a clear scope.
 - Small bug fixes, docs improvements, and translation updates are always welcome and don't need any prior discussion, just open the PR.
 - Comment on an issue to let others know you're picking it up, so two people don't work on the same thing.
 
@@ -28,7 +51,7 @@ Good ways to align first:
 
 - Open a [feature request](.github/ISSUE_TEMPLATE/feature_request.md) describing what you'd like to build.
 - Comment on the related issue if one already exists.
-- Chat with us on [Discord](https://discord.gg/rUqTKtQ9S4).
+- Chat with the Securo community on [Discord](https://discord.gg/rUqTKtQ9S4).
 
 Once there's a shared understanding, go ahead and build. Large PRs that arrive without any prior discussion are harder to review and sometimes don't align with where the project is heading, so a quick conversation up front is the best way to make your contribution count.
 
@@ -46,7 +69,7 @@ So whatever you use, before you open the PR:
 
 - **You own the approach, not just the output.** You decided the strategy and delegated the typing. If the model picked the architecture and you went along with it, you don't know the change well enough to defend it in review.
 - **You're the quality gate.** The change holds to the standards of the code already here: naming, structure, tests, error handling. AI writes plausible code, and plausible isn't the bar.
-- **It fits where the product is going.** A change can work and still be wrong for Securo. Whether it belongs here is your call before it's ours.
+- **It fits where the product is going.** A change can work and still be wrong for Hearth. Whether it belongs here is your call before it's ours.
 - **You ran it.** Not "the tests should pass" — you ran them, you ran the app, you saw the change work.
 - **The scope is what the issue asked for.** AI is generous with refactors nobody requested. Strip them. A thirty-file diff for a one-line bug goes back.
 - **You're accountable after it merges.** If it breaks in three weeks, you're who we come to.
@@ -57,7 +80,7 @@ The same applies to issues. An issue produced by pointing a model at the reposit
 
 ## Development Workflow
 
-1. Create a branch from `main`: `git checkout -b feature/your-feature`
+1. Create a branch from `hearth`: `git checkout -b feature/your-feature hearth`
 2. Make your changes
 3. Run backend tests: `cd backend && uv sync --all-extras && uv run pytest` (Python 3.11+)
 4. Run frontend checks: `cd frontend && npm run lint && npm test`
@@ -179,6 +202,7 @@ head. Restarting the backend does not apply a new migration; run
 
 ## Pull Request Guidelines
 
+- Open Hearth PRs against `hearth`, never `main`
 - Keep PRs focused — one feature or fix per PR
 - Include a clear description of what changed and why
 - Make sure CI passes (tests + lint)
@@ -199,6 +223,7 @@ scripts/     → Development utilities
 - Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) for bugs
 - Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) for ideas
 - Check existing issues before opening a new one
+- Issues are disabled on the Hearth repository; report problems with the Securo application itself on [Securo's issue tracker](https://github.com/securo-finance/securo/issues)
 
 ## License
 

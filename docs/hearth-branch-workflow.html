@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hearth branch workflow</title>
+  <style>
+    :root {
+      --bg: #17120f;
+      --panel: #211a15;
+      --ink: #fbf3ea;
+      --muted: #c3b2a1;
+      --soft: #8f7f70;
+      --line: #46372b;
+      --green: #8fd694;
+      --yellow: #f5c76b;
+      --blue: #80bfff;
+      --purple: #c6a7ff;
+      --amber: #ffb36b;
+      --shadow: 0 24px 80px rgba(0, 0, 0, 0.32);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at top left, rgba(255, 179, 107, 0.14), transparent 34rem),
+        radial-gradient(circle at top right, rgba(198, 167, 255, 0.10), transparent 34rem),
+        var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+
+    main {
+      width: min(1100px, calc(100vw - 32px));
+      margin: 0 auto;
+      padding: 48px 0 64px;
+    }
+
+    header {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 28px;
+      align-items: end;
+      margin-bottom: 28px;
+    }
+
+    h1, h2, h3, p { margin-top: 0; }
+
+    h1 {
+      font-size: clamp(38px, 6vw, 68px);
+      line-height: 0.98;
+      letter-spacing: -0.05em;
+      margin-bottom: 18px;
+    }
+
+    h2 {
+      font-size: clamp(26px, 3vw, 36px);
+      letter-spacing: -0.03em;
+      margin-bottom: 14px;
+    }
+
+    h3 {
+      font-size: 18px;
+      letter-spacing: -0.01em;
+      margin-bottom: 8px;
+    }
+
+    p, li { color: var(--muted); }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      background: rgba(255, 255, 255, 0.07);
+      color: #ffe2c4;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.92em;
+    }
+
+    .eyebrow {
+      color: var(--amber);
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      font-size: 12px;
+      font-weight: 800;
+      margin-bottom: 12px;
+    }
+
+    .hero-card,
+    .card,
+    .workflow {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.018)), var(--panel);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .hero-card { padding: 24px; }
+
+    .verdict {
+      border: 1px solid rgba(255, 179, 107, 0.3);
+      background: rgba(255, 179, 107, 0.08);
+      border-radius: 18px;
+      padding: 18px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      margin: 22px 0 32px;
+    }
+
+    .card { padding: 20px; }
+
+    .section { margin-top: 44px; }
+
+    .branches {
+      display: grid;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .branch {
+      position: relative;
+      padding: 12px 14px 12px 42px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(0, 0, 0, 0.18);
+    }
+
+    .branch::before {
+      content: "";
+      position: absolute;
+      left: 15px;
+      top: 18px;
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: var(--blue);
+      box-shadow: 0 0 0 5px rgba(128, 191, 255, 0.12);
+    }
+
+    .branch.mirror::before { background: var(--yellow); box-shadow: 0 0 0 5px rgba(245, 199, 107, 0.12); }
+    .branch.product::before { background: var(--green); box-shadow: 0 0 0 5px rgba(143, 214, 148, 0.12); }
+    .branch.contrib::before { background: var(--purple); box-shadow: 0 0 0 5px rgba(198, 167, 255, 0.12); }
+
+    .branch strong { display: block; color: var(--ink); margin-bottom: 3px; }
+    .branch span { display: block; color: var(--muted); font-size: 13px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+
+    th { color: var(--ink); }
+
+    .workflow {
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+
+    .flow {
+      padding: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 18px;
+      background: rgba(0, 0, 0, 0.18);
+    }
+
+    .flow-title { font-weight: 900; color: var(--ink); margin-bottom: 16px; }
+
+    .step {
+      display: grid;
+      grid-template-columns: 30px 1fr;
+      gap: 12px;
+      align-items: start;
+      margin-bottom: 14px;
+    }
+
+    .num {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 10px;
+      background: rgba(255, 179, 107, 0.14);
+      color: var(--amber);
+      font-weight: 900;
+      font-size: 13px;
+    }
+
+    pre {
+      overflow-x: auto;
+      margin: 8px 0 0;
+      padding: 14px;
+      border-radius: 14px;
+      background: #0e0a08;
+      color: #ffe9d2;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .note {
+      margin-top: 18px;
+      padding: 18px;
+      border-radius: 18px;
+      border: 1px solid rgba(143, 214, 148, 0.28);
+      background: rgba(143, 214, 148, 0.08);
+    }
+
+    .note.warn {
+      border-color: rgba(255, 142, 142, 0.35);
+      background: rgba(255, 142, 142, 0.08);
+    }
+
+    .tiny { color: var(--soft); font-size: 13px; }
+
+    @media (max-width: 900px) {
+      header, .grid, .workflow { grid-template-columns: 1fr; }
+    }
+
+    @media print {
+      body { background: white; color: #111827; }
+      main { width: auto; padding: 20px; }
+      .hero-card, .card, .workflow { box-shadow: none; break-inside: avoid; }
+      pre { white-space: pre-wrap; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <section>
+        <div class="eyebrow">Hearth fork workflow</div>
+        <h1>How branches and updates work in Hearth</h1>
+        <p>
+          Hearth is a personal fork of <code>securo-finance/securo</code>. It keeps taking Securo updates while its own changes stay separate and reviewable. The authoritative rules are in <code>HEARTH.md</code>; this page is a visual summary of them.
+        </p>
+      </section>
+      <aside class="hero-card">
+        <div class="verdict">
+          <h3>The model in one line</h3>
+          <p><strong><code>main</code> mirrors Securo, <code>hearth</code> is the product, and updates move from one to the other by merged PR.</strong></p>
+          <p class="tiny">Neither branch is edited directly: <code>hearth</code> changes by merged PR, <code>main</code> by fast-forward only.</p>
+        </div>
+      </aside>
+    </header>
+
+    <section class="section">
+      <h2>Branches and remotes</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Branches</h3>
+          <div class="branches">
+            <div class="branch mirror"><strong>main</strong><span>Exact mirror of <code>securo-finance/securo:main</code>. Fast-forward from <code>upstream/main</code> only.</span></div>
+            <div class="branch product"><strong>hearth</strong><span>Default branch, the code the app runs. Changes only by a merged PR.</span></div>
+            <div class="branch"><strong>&lt;type&gt;/&lt;short-description&gt;</strong><span>Work branches cut from <code>hearth</code>, for example <code>fix/dashboard-chart-axis</code>.</span></div>
+            <div class="branch contrib"><strong>chore/sync-securo-YYYYMMDD</strong><span>Branch that brings <code>main</code> into <code>hearth</code>.</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Remotes</h3>
+          <table>
+            <thead><tr><th>Remote</th><th>Repository</th></tr></thead>
+            <tbody>
+              <tr><td><code>origin</code></td><td><code>iamdhrutipatel/hearth</code></td></tr>
+              <tr><td><code>upstream</code></td><td><code>securo-finance/securo</code></td></tr>
+            </tbody>
+          </table>
+          <p class="tiny" style="margin-top:14px">
+            Pass <code>--repo</code> to every <code>gh</code> command: no default repository is set, and in a fork <code>gh</code> may pick the parent.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>The two flows</h2>
+      <div class="workflow">
+        <div class="flow">
+          <div class="flow-title">1. Making a change</div>
+          <div class="step"><div class="num">1</div><div><strong>Branch from an up-to-date <code>hearth</code></strong><pre>git switch hearth
+git pull --ff-only origin hearth
+git switch -c &lt;type&gt;/&lt;short-description&gt;</pre></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Commit with a Conventional Commit subject</strong><pre>git commit -m "docs: add hearth instructions"</pre><p class="tiny">No AI attribution trailer or "Generated with" line.</p></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Run the checks for the areas you changed</strong><p class="tiny">They are listed in <code>.pr-preparation.yml</code> and mirror <code>.github/workflows/hearth-ci.yml</code>.</p></div></div>
+          <div class="step"><div class="num">4</div><div><strong>Push and open a PR into <code>hearth</code></strong><pre>git push -u origin HEAD
+gh pr create --repo iamdhrutipatel/hearth \
+  --base hearth --head &lt;branch&gt;</pre></div></div>
+        </div>
+
+        <div class="flow">
+          <div class="flow-title">2. Updating from Securo</div>
+          <div class="step"><div class="num">1</div><div><strong>Fast-forward the mirror</strong><pre>git fetch upstream &amp;&amp; git fetch origin
+git switch main
+git merge --ff-only upstream/main
+git push origin main</pre></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Merge <code>main</code> into a sync branch</strong><pre>git switch hearth
+git pull --ff-only origin hearth
+git switch -c chore/sync-securo-YYYYMMDD
+git merge main
+git push -u origin HEAD</pre></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Open the PR into <code>hearth</code></strong><pre>gh pr create --repo iamdhrutipatel/hearth \
+  --base hearth --head chore/sync-securo-YYYYMMDD</pre></div></div>
+          <div class="step"><div class="num">4</div><div><strong>Merge with a merge commit</strong><p class="tiny">Not squash and not rebase, so later syncs stay conflict-free.</p></div></div>
+          <div class="step"><div class="num">5</div><div><strong>Back up, then rebuild when you decide</strong><p class="tiny">After the merge, the user chooses when to take a <code>pg_dump</code> backup and rebuild the running app. The rebuild runs database migrations.</p></div></div>
+        </div>
+      </div>
+
+      <div class="note">
+        <h3>PRs to Securo</h3>
+        <p>
+          Open one only when asked. Branch from <code>main</code> and open the PR into <code>securo-finance/securo:main</code>. It is public, so it must not contain hearth-only commits or files such as <code>HEARTH.md</code> or <code>.pr-preparation.yml</code>.
+        </p>
+      </div>
+
+      <div class="note warn">
+        <h3>Safety note: data cutover pending</h3>
+        <p>
+          The live database was created by a different code base and has migrations applied that this branch does not contain. Do not run <code>docker compose up --build</code> or start any <code>alembic</code> migration from this branch against the live <code>securo_*</code> volumes until the data cutover plan has been approved and completed. The Compose project name stays <code>securo</code>.
+        </p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -31,3 +31,8 @@ backend/data/
 # Python bytecode. A .pyc from .github/ci/ was committed once.
 __pycache__/
 *.pyc
+
+# Hearth fork: local operational notes, backups and tooling state (never commit)
+HANDOFF.md
+CONTINUE-HERE.md
+hearth-backup/
