@@ -10,14 +10,16 @@ files). Where the two differ, this file wins. In particular, `AGENTS.md`
 sections about branches, PR flow, upstream sync and checks do not apply here.
 Its feature map and the rules the code keeps still apply.
 
-## Safety note: live data cutover pending
+## Safety note: the old Lovenest data volumes
 
-> The live database was created by Lovenest code, so it has Lovenest-only
-> migrations applied. This branch does not contain those migrations. Do not
-> run `docker compose up --build` and do not start any `alembic` migration
-> from this branch against the live `securo_*` volumes until the user has
-> approved and completed the data cutover plan. The previous Lovenest-based
-> history is kept on an archive branch.
+> The previous Lovenest-based app keeps its data in the `securo_*` Docker
+> volumes, and its database has Lovenest-only migrations applied. This branch
+> uses the Compose project name `hearth`, so it works in its own `hearth_*`
+> volumes and never touches the old ones. Never point this code at the
+> `securo_*` volumes: Lovenest and Securo reuse the same migration numbers
+> for different changes, so Alembic would mis-handle that database. The old
+> app and its history are kept on the `hearth-lovenest-archive` branch as a
+> rollback.
 
 ## Branches and remotes
 
@@ -109,7 +111,7 @@ merge cleanly. Put new hearth-only content in hearth-only files instead.
 | `CONTRIBUTING.md` | Hearth name, an "About This Fork" section, clone URL, branch-from-`hearth` step and a few wording tweaks; the rest is Securo's text |
 | `AGENTS.md` | Pointer to this file on the first line |
 | `.gitignore` | Local-only ignores appended at the end |
-| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.25.0-hearth` and `hearth-frontend:0.25.0-hearth`; project name stays `securo` |
+| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.25.0-hearth` and `hearth-frontend:0.25.0-hearth`; project name is `hearth` instead of `securo`, so the stack gets its own `hearth_*` volumes |
 | `frontend/index.html` | App name `Hearth` in `<title>` and the name meta tags |
 | `frontend/public/manifest.json` | `name` and `short_name` are `Hearth` |
 | `frontend/src/components/auth-brand-panel.tsx` | Login side panel shows `t('app.name')` instead of the literal `Securo` (one line) |
@@ -129,8 +131,9 @@ the flows above is in `docs/hearth-branch-workflow.html`.
 
 - Run `docker compose up`, `build`, `down`, `restart` or `stop`, or any
   `alembic` migration, only when the user asks. Rebuild only from `hearth`.
-- Keep the Compose project name `securo`: it names the `securo_*` volumes
-  that hold all app data (database, attachments and agent knowledge).
+- Keep the Compose project name `hearth`: it names the `hearth_*` volumes
+  that hold all app data (database, attachments and agent knowledge). Never
+  set it back to `securo`, which names the old Lovenest app's volumes.
 - Never read `.env` values, the live database or `~/hearth-backups/` without
   the user's permission. Never commit them.
 - Never change `SECRET_KEY` in `.env`: it encrypts the stored bank connection
