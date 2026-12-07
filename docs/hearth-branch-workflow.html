@@ -330,9 +330,9 @@ git push -u origin HEAD</pre></div></div>
       </div>
 
       <div class="note warn">
-        <h3>Safety note: data cutover pending</h3>
+        <h3>Safety note: the old Lovenest data volumes</h3>
         <p>
-          The live database was created by a different code base and has migrations applied that this branch does not contain. Do not run <code>docker compose up --build</code> or start any <code>alembic</code> migration from this branch against the live <code>securo_*</code> volumes until the data cutover plan has been approved and completed. The Compose project name stays <code>securo</code>.
+          The previous Lovenest-based app keeps its data in the <code>securo_*</code> volumes, and its database has migrations applied that this branch does not contain. This branch uses the Compose project name <code>hearth</code>, so it works in its own <code>hearth_*</code> volumes. Never point this code at the <code>securo_*</code> volumes. The old app is kept on the <code>hearth-lovenest-archive</code> branch as a rollback.
         </p>
       </div>
     </section>
