@@ -2,4 +2,4 @@ blank_issues_enabled: false
 contact_links:
   - name: Upstream Securo issues
     url: https://github.com/securo-finance/securo/issues
-    about: Issues are disabled on this fork. For bugs in upstream Securo, report them upstream.
+    about: For bugs in upstream Securo itself, report them on Securo's tracker.

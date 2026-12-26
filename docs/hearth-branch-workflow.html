@@ -269,7 +269,7 @@
           <div class="branches">
             <div class="branch mirror"><strong>main</strong><span>Exact mirror of <code>securo-finance/securo:main</code>. Fast-forward from <code>upstream/main</code> only.</span></div>
             <div class="branch product"><strong>hearth</strong><span>Default branch, the code the app runs. Changes only by a merged PR.</span></div>
-            <div class="branch"><strong>&lt;type&gt;/&lt;short-description&gt;</strong><span>Work branches cut from <code>hearth</code>, for example <code>fix/dashboard-chart-axis</code>.</span></div>
+            <div class="branch"><strong>&lt;type&gt;/&lt;issue&gt;-&lt;short-description&gt;</strong><span>Work branches cut from <code>hearth</code> for an issue, for example <code>fix/6-frontend-version-label</code>.</span></div>
             <div class="branch contrib"><strong>chore/sync-securo-YYYYMMDD</strong><span>Branch that brings <code>main</code> into <code>hearth</code>.</span></div>
           </div>
         </div>
@@ -294,14 +294,15 @@
       <div class="workflow">
         <div class="flow">
           <div class="flow-title">1. Making a change</div>
-          <div class="step"><div class="num">1</div><div><strong>Branch from an up-to-date <code>hearth</code></strong><pre>git switch hearth
+          <div class="step"><div class="num">1</div><div><strong>Open an issue for the work</strong><p class="tiny">On <code>iamdhrutipatel/hearth</code>, with the matching template: Bug Report or Feature Request.</p></div></div>
+          <div class="step"><div class="num">2</div><div><strong>Branch from an up-to-date <code>hearth</code></strong><pre>git switch hearth
 git pull --ff-only origin hearth
-git switch -c &lt;type&gt;/&lt;short-description&gt;</pre></div></div>
-          <div class="step"><div class="num">2</div><div><strong>Commit with a Conventional Commit subject</strong><pre>git commit -m "docs: add hearth instructions"</pre><p class="tiny">No AI attribution trailer or "Generated with" line.</p></div></div>
-          <div class="step"><div class="num">3</div><div><strong>Run the checks for the areas you changed</strong><p class="tiny">They are listed in <code>.pr-preparation.yml</code> and mirror <code>.github/workflows/hearth-ci.yml</code>.</p></div></div>
-          <div class="step"><div class="num">4</div><div><strong>Push and open a PR into <code>hearth</code></strong><pre>git push -u origin HEAD
+git switch -c &lt;type&gt;/&lt;issue&gt;-&lt;short-description&gt;</pre></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Commit with a Conventional Commit subject</strong><pre>git commit -m "docs: add hearth instructions"</pre><p class="tiny">No AI attribution trailer or "Generated with" line.</p></div></div>
+          <div class="step"><div class="num">4</div><div><strong>Run the checks for the areas you changed</strong><p class="tiny">They are listed in <code>.pr-preparation.yml</code> and mirror <code>.github/workflows/hearth-ci.yml</code>.</p></div></div>
+          <div class="step"><div class="num">5</div><div><strong>Push and open a PR into <code>hearth</code></strong><pre>git push -u origin HEAD
 gh pr create --repo iamdhrutipatel/hearth \
-  --base hearth --head &lt;branch&gt;</pre></div></div>
+  --base hearth --head &lt;branch&gt;</pre><p class="tiny">Put <code>Closes #&lt;issue&gt;</code> in the description, so merging the PR closes the issue.</p></div></div>
         </div>
 
         <div class="flow">
