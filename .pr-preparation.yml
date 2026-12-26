@@ -36,7 +36,9 @@ checks:
   'frontend/**': '(cd frontend && npm ci && npm run lint -- --max-warnings=0 && npm run build && npm test)'
   'AGENTS.md': 'python3 .github/ci/check_doc_paths.py'
   'docs/**': 'python3 .github/ci/check_doc_paths.py'
-  'docker-compose*.yml': 'docker compose -f docker-compose.prod.yml config --quiet'
+  'docker-compose*.yml': 'docker compose -f docker-compose.prod.yml config --quiet && docker compose -f docker-compose.prod.yml config --format json | python3 .github/ci/hearth_check_version.py'
+  'backend/pyproject.toml': 'docker compose -f docker-compose.prod.yml config --format json | python3 .github/ci/hearth_check_version.py'
+  '.github/ci/*hearth_check_version.py': 'python3 .github/ci/test_hearth_check_version.py'
 
 # Commands the skill never runs. The live app runs from this folder under the
 # Compose project `securo`, so these would restart it or change its database.

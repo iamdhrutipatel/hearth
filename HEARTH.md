@@ -62,6 +62,10 @@ hearth-only commits or files, such as this file or `.pr-preparation.yml`.
 ## Checks
 
 The `checks` in `.pr-preparation.yml` mirror `.github/workflows/hearth-ci.yml`.
+Hearth CI also checks that `VITE_APP_VERSION` and the `hearth-backend` and
+`hearth-frontend` image tags in `docker-compose.prod.yml` match the `version` in
+`backend/pyproject.toml` (`.github/ci/hearth_check_version.py`), so a sync PR
+that misses the version bump fails.
 Backend `pytest` runs only in CI, because it needs the Postgres service the
 workflow starts. `uv` may be missing; ask before installing it.
 
@@ -139,7 +143,8 @@ If a sync conflicts on one of these lines, keep Securo's other changes and
 reapply the hearth change. If Securo adds a language file, set its `app.name`
 and `setup.title` the same way. Hearth-only files are `HEARTH.md`,
 `.pr-preparation.yml`, `docs/hearth-branch-workflow.html`,
-`.github/workflows/hearth-ci.yml`, `.github/CODEOWNERS` and
+`.github/workflows/hearth-ci.yml`, `.github/ci/hearth_check_version.py`,
+`.github/ci/test_hearth_check_version.py`, `.github/CODEOWNERS` and
 `.github/ISSUE_TEMPLATE/config.yml`. A visual summary of the branch model and
 the flows above is in `docs/hearth-branch-workflow.html`.
 
