@@ -111,7 +111,7 @@ merge cleanly. Put new hearth-only content in hearth-only files instead.
 | `CONTRIBUTING.md` | Hearth name, an "About This Fork" section, clone URL, branch-from-`hearth` step and a few wording tweaks; the rest is Securo's text |
 | `AGENTS.md` | Pointer to this file on the first line |
 | `.gitignore` | Local-only ignores appended at the end |
-| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.25.0-hearth` and `hearth-frontend:0.25.0-hearth`; project name is `hearth` instead of `securo`, so the stack gets its own `hearth_*` volumes |
+| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.28.0-hearth` and `hearth-frontend:0.28.0-hearth`; project name is `hearth` instead of `securo`, so the stack gets its own `hearth_*` volumes |
 | `frontend/index.html` | App name `Hearth` in `<title>` and the name meta tags |
 | `frontend/public/manifest.json` | `name` and `short_name` are `Hearth` |
 | `frontend/src/components/auth-brand-panel.tsx` | Login side panel shows `t('app.name')` instead of the literal `Securo` (one line) |

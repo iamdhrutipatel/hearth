@@ -169,7 +169,7 @@ x-backend-base: &backend-base
   # Built from this branch so the image includes Hearth customizations.
   build:
     context: ./backend
-  image: hearth-backend:0.25.0-hearth
+  image: hearth-backend:0.28.0-hearth
   # Some podman-compose setups start containers in / instead of the image's
   # WORKDIR, and migrate then can't find alembic.ini.
   working_dir: /app
@@ -273,7 +273,7 @@ services:
       context: ./frontend
       args:
         VITE_APP_VERSION: "0.25.0"
-    image: hearth-frontend:0.25.0-hearth
+    image: hearth-frontend:0.28.0-hearth
     ports:
       - "${FRONTEND_PORT:-3000}:8080"
     environment:
@@ -352,7 +352,7 @@ services:
     # Same image as the backend, built from this branch.
     build:
       context: ./backend
-    image: hearth-backend:0.25.0-hearth
+    image: hearth-backend:0.28.0-hearth
     working_dir: /app
     profiles: [plugins]
     command: uvicorn --factory plugin_runner.main:create_app --host 0.0.0.0 --port 8090
@@ -384,7 +384,7 @@ services:
     # Same image as the backend, built from this branch.
     build:
       context: ./backend
-    image: hearth-backend:0.25.0-hearth
+    image: hearth-backend:0.28.0-hearth
     working_dir: /app
     profiles: [plugins]
     command: python -m plugin_runner.egress
