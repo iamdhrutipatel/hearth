@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 # are mounted and the agent models are reachable. Provide deterministic
 # JWT/MCP secrets so test fixtures can mint tokens.
 os.environ.setdefault("AGENTS_ENABLED", "true")
-os.environ.setdefault("AGENTS_MCP_JWT_SECRET", "test-secret-not-for-production")
+os.environ.setdefault("AGENTS_MCP_JWT_SECRET", "test-secret-not-for-production-32-bytes")
 os.environ.setdefault("AGENTS_BUILTIN_MCP_URL", "http://test-mcp:8765/mcp")
 # Tests use synthetic credentials, never local deployment secrets. Explicit
 # Settings(_secrets_dir=...) tests still exercise secret-file loading.
@@ -91,6 +91,7 @@ from app.agents.models import (  # noqa: E402,F401
 # workers. StaticPool shares the connection across fixtures and tests on the
 # session-scoped event loop so they see the same schema state.
 from sqlalchemy.pool import StaticPool  # noqa: E402
+from tests.pg_teardown import run_teardown  # noqa: E402
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -188,8 +189,7 @@ async def postgres_sessions():
         yield async_sessionmaker(scoped, expire_on_commit=False)
     finally:
         try:
-            async with pg_engine.begin() as conn:
-                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            await run_teardown(pg_engine, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         finally:
             await pg_engine.dispose()
 
@@ -476,6 +476,7 @@ async def test_categories(session: AsyncSession, test_user: User) -> list[Catego
             icon=icon,
             color=color,
             is_system=True,
+            is_income=name == "Receita",
         )
         session.add(cat)
         categories.append(cat)
@@ -841,6 +842,15 @@ def _no_external_fx_sync():
         mock_provider.fetch_historical = AsyncMock(return_value={})
         yield
     reset_fx_failure_cache()
+
+
+@pytest.fixture(autouse=True)
+def recurring_detection_queue():
+    """Syncs and imports queue a recurring detection run after they commit
+    (ADR 0077). Never on a real broker in tests: this mock stands for it, and
+    tests that check the queueing take it by name."""
+    with patch("app.tasks.recurring_tasks.detect_recurring_on_new_transactions.delay") as delay:
+        yield delay
 
 
 @pytest.fixture(autouse=True)

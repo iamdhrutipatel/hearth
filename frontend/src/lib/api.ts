@@ -19,12 +19,16 @@ import type {
   WorkspaceStatus,
   Passkey,
   PasskeyOptionsResponse,
+  AccessToken,
+  AccessTokenCreated,
   AppSetting,
   Category,
   CategoryRuleUsage,
   CategoryUsage,
   CategoryGroup,
   BankConnection,
+  AccountConnectionLink,
+  AccountConnectionLinkAction,
   ConnectionSettings,
   SyncResult,
   Account,
@@ -67,6 +71,7 @@ import type {
   InvoiceSettings,
   InvoiceSummary,
   RecurringTransaction,
+  HolidayCalendarCountry,
   RecurringPriceChange,
   RecurringPriceChangeHistory,
   RecurringMonthSummary,
@@ -109,6 +114,12 @@ import type {
   AssetOrderImport,
   AssetPriceRefreshResult,
   AssetTransaction,
+  AssetIncome,
+  AssetIncomeInput,
+  AssetIncomeList,
+  AssetIncomeSummary,
+  AssetIncomeLinkInput,
+  TransactionAssetLinks,
   AssetValue,
   MarketSymbolMatch,
   MarketSymbolQuote,
@@ -132,6 +143,7 @@ import type {
   BalanceHistory,
   PaginatedTransactions,
   ReportResponse,
+  CashFlowTimingChange,
   PluginReportResponse,
   CategoryStatementResponse,
   Group,
@@ -161,6 +173,8 @@ import type {
   DocumentKind,
   DocumentReceiptTransaction,
   PortfolioInvestedPoint,
+  PriceHistoryFillResult,
+  PriceHistoryGaps,
 } from '@/types'
 
 const api = axios.create({
@@ -489,6 +503,32 @@ export const quotas = {
   },
 }
 
+// Access tokens. Created, listed, and revoked in one workspace. `workspaceId`
+// pins each request to the workspace the screen shows, whatever the
+// interceptor would send if another tab switched in the meantime. An owner's
+// list includes every member's tokens.
+export const accessTokens = {
+  /** Every scope a token can carry, as `<resource>:read` or `<resource>:write`. */
+  scopes: async (): Promise<string[]> => {
+    const { data } = await api.get('/access-tokens/scopes')
+    return data.scopes
+  },
+  list: async (workspaceId?: string | null): Promise<AccessToken[]> => {
+    const { data } = await api.get('/access-tokens', workspaceHeader(workspaceId))
+    return data
+  },
+  create: async (
+    body: { name: string; scopes: string[]; expires_in_days: number | null },
+    workspaceId?: string | null,
+  ): Promise<AccessTokenCreated> => {
+    const { data } = await api.post('/access-tokens', body, workspaceHeader(workspaceId))
+    return data
+  },
+  revoke: async (id: string, workspaceId?: string | null): Promise<void> => {
+    await api.delete(`/access-tokens/${id}`, workspaceHeader(workspaceId))
+  },
+}
+
 // Categories
 export const categories = {
   list: async (): Promise<Category[]> => {
@@ -651,6 +691,14 @@ export const connections = {
     const { data } = await api.patch(`/connections/${id}/settings`, settings)
     return data
   },
+  resolveAccountLink: async (
+    connectionId: string,
+    linkId: string,
+    action: AccountConnectionLinkAction,
+  ): Promise<AccountConnectionLink> => {
+    const { data } = await api.post(`/connections/${connectionId}/account-links/${linkId}`, { action })
+    return data
+  },
   // Disconnecting keeps the accounts and their history unless the caller
   // asks for them to be deleted too.
   delete: async (id: string, { keepAccounts = true }: { keepAccounts?: boolean } = {}): Promise<void> => {
@@ -789,6 +837,7 @@ export const transactions = {
     uncategorized?: boolean
     shared_as_uncategorized?: boolean
     workspace_only?: boolean
+    open_accounts_only?: boolean
     type?: string
     status?: string
     from?: string
@@ -805,6 +854,7 @@ export const transactions = {
     exclude_transfers?: boolean
     user_pnl_only?: boolean
     exclude_ignored?: boolean
+    exclude_hidden_from_dashboard?: boolean
     flagged?: boolean
     flag_due?: FlagDue
     unpaid_only?: boolean
@@ -873,6 +923,11 @@ export const transactions = {
   // in the meantime.
   markRead: async (id: string, workspaceId?: string | null): Promise<Transaction> => {
     const { data } = await api.patch(`/transactions/${id}/read`, undefined, workspaceHeader(workspaceId))
+    return data
+  },
+  // Issue #2039: the way back, put the marker on one row again.
+  markUnread: async (id: string, workspaceId?: string | null): Promise<Transaction> => {
+    const { data } = await api.patch(`/transactions/${id}/unread`, undefined, workspaceHeader(workspaceId))
     return data
   },
   markAllRead: async (workspaceId?: string | null): Promise<{ updated: number }> => {
@@ -1277,6 +1332,9 @@ export interface GroupSettlementPayload {
   // account and links it via transaction_id. Mutually exclusive with
   // passing transaction_id directly.
   account_id?: string | null
+  // The receiver's side: the credit lands on this account of theirs.
+  // Mutually exclusive with receiver_transaction_id.
+  receiver_account_id?: string | null
   description?: string | null
 }
 
@@ -1332,6 +1390,15 @@ export const groups = {
     },
     delete: async (groupId: string, settlementId: string): Promise<void> => {
       await api.delete(`/groups/${groupId}/settlements/${settlementId}`)
+    },
+    // The member being paid links the credit that really arrived, in place
+    // of the one the settlement wrote for them.
+    linkReceiverTransaction: async (groupId: string, settlementId: string, transactionId: string): Promise<GroupSettlement> => {
+      const { data } = await api.put(
+        `/groups/${groupId}/settlements/${settlementId}/receiver-transaction`,
+        { transaction_id: transactionId },
+      )
+      return data
     },
   },
   balances: async (groupId: string): Promise<GroupBalances> => {
@@ -1604,6 +1671,10 @@ export const recurring = {
     const { data } = await api.post('/recurring-transactions/generate')
     return data
   },
+  holidayCalendars: async (): Promise<HolidayCalendarCountry[]> => {
+    const { data } = await api.get('/recurring-transactions/holiday-calendars')
+    return data
+  },
   /** Subscriptions and habits found on card charges over the last 12 months. */
   cardDetected: async (): Promise<CardRecurringResponse> => {
     const { data } = await api.get('/forecast/card-recurring')
@@ -1621,10 +1692,16 @@ export const recurring = {
     const { data } = await api.get(`/recurring-transactions/${id}/price-changes`)
     return data
   },
-  /** `month` is `"YYYY-MM"`; totals come in the primary currency. */
-  monthSummary: async (month: string): Promise<RecurringMonthSummary> => {
+  /**
+   * `month` is `"YYYY-MM"`; totals come in the primary currency. With
+   * `source: 'detected'` only the definitions Securo detected count.
+   */
+  monthSummary: async (
+    month: string,
+    source?: 'detected',
+  ): Promise<RecurringMonthSummary> => {
     const { data } = await api.get('/recurring-transactions/summary', {
-      params: { month: `${month}-01` },
+      params: source ? { month: `${month}-01`, source } : { month: `${month}-01` },
     })
     return data
   },
@@ -1739,8 +1816,13 @@ export const onboarding = {
   ): Promise<{ question: string | null; suggestions: { label: string; value: string | null }[] }> =>
     (await api.post('/agents/onboarding/follow-up', body)).data,
   /** The assistant's opening message, saved as a new chat (agents on only). */
-  greeting: async (signOff?: string): Promise<{ agent_id: string; conversation_id: string }> =>
-    (await api.post('/agents/onboarding/greeting', signOff ? { sign_off: signOff } : {})).data,
+  greeting: async (signOff?: string, title?: string): Promise<{ agent_id: string; conversation_id: string }> =>
+    (
+      await api.post('/agents/onboarding/greeting', {
+        ...(signOff ? { sign_off: signOff } : {}),
+        ...(title ? { title } : {}),
+      })
+    ).data,
 }
 
 export const dashboard = {
@@ -1884,7 +1966,7 @@ export const assets = {
   deleteValue: async (valueId: string): Promise<void> => {
     await api.delete(`/assets/values/${valueId}`)
   },
-  portfolioTrend: async (): Promise<{ assets: { id: string; name: string; type: string; group_id: string | null }[]; trend: Record<string, unknown>[]; total: number }> => {
+  portfolioTrend: async (): Promise<{ assets: { id: string; name: string; display_name: string | null; type: string; group_id: string | null }[]; trend: Record<string, unknown>[]; total: number }> => {
     const { data } = await api.get('/assets/portfolio-trend')
     return data
   },
@@ -1941,6 +2023,9 @@ export const assets = {
     assetIds?: string[],
     workspaceId?: string | null,
     method: PerformanceMethod = 'twr',
+    includeHoldings = false,
+    startDate?: string,
+    endDate?: string,
   ): Promise<PortfolioPerformance> => {
     const hasGroups = assetGroupIds != null && assetGroupIds.length > 0
     const { data } = await api.get('/assets/performance', {
@@ -1954,11 +2039,14 @@ export const assets = {
           : {}),
         period,
         method,
+        ...(includeHoldings ? { include_holdings: true } : {}),
         ...(hasGroups ? { asset_group_ids: assetGroupIds } : {}),
         ...(selectedAssetGroupIds?.length
           ? { selected_asset_group_ids: selectedAssetGroupIds }
           : {}),
         ...(assetIds?.length ? { asset_ids: assetIds } : {}),
+        ...(startDate ? { start_date: startDate } : {}),
+        ...(endDate ? { end_date: endDate } : {}),
       },
       paramsSerializer: { indexes: null as null },
     })
@@ -2006,6 +2094,16 @@ export const assets = {
       throw error
     }
   },
+  // Price a bank-synced holding from the market under `ticker`.
+  linkTicker: async (id: string, ticker: string): Promise<Asset> => {
+    const { data } = await api.post(`/assets/${id}/link-ticker`, { ticker })
+    return data
+  },
+  // Value a bank-synced holding by what the bank reports again.
+  unlinkTicker: async (id: string): Promise<Asset> => {
+    const { data } = await api.delete(`/assets/${id}/link-ticker`)
+    return data
+  },
   // Transaction ledger (issue #235)
   transactions: async (id: string): Promise<AssetTransaction[]> => {
     const { data } = await api.get(`/assets/${id}/transactions`)
@@ -2033,6 +2131,50 @@ export const assets = {
   },
   deleteTransaction: async (txId: string): Promise<Asset> => {
     const { data } = await api.delete(`/assets/transactions/${txId}`)
+    return data
+  },
+  incomes: async (assetId: string): Promise<AssetIncomeList> => {
+    const { data } = await api.get(`/assets/${assetId}/incomes`)
+    return data
+  },
+  /** Income received by month, type and holding, since `startDate` (all of it when left out). */
+  incomeSummary: async ({ startDate, assetGroupIds, workspaceId }: {
+    startDate?: string
+    assetGroupIds?: string[] | null
+    /** The workspace the answer is cached under, which another browser tab can switch away from. */
+    workspaceId: string
+  }): Promise<AssetIncomeSummary> => {
+    const { data } = await api.get('/assets/incomes/summary', {
+      ...workspaceHeader(workspaceId),
+      params: {
+        start_date: startDate,
+        asset_group_ids: assetGroupIds?.length ? assetGroupIds : undefined,
+      },
+      paramsSerializer: { indexes: null as null },
+    })
+    return data
+  },
+  createIncome: async (assetId: string, income: AssetIncomeInput): Promise<AssetIncome> => {
+    const { data } = await api.post(`/assets/${assetId}/incomes`, income)
+    return data
+  },
+  updateIncome: async (incomeId: string, income: Partial<AssetIncomeInput>): Promise<AssetIncome> => {
+    const { data } = await api.patch(`/assets/incomes/${incomeId}`, income)
+    return data
+  },
+  deleteIncome: async (incomeId: string): Promise<void> => {
+    await api.delete(`/assets/incomes/${incomeId}`)
+  },
+  incomeLinks: async (transactionId: string): Promise<TransactionAssetLinks> => {
+    const { data } = await api.get(`/assets/income-links/${transactionId}`)
+    return data
+  },
+  replaceIncomeLinks: async (
+    transactionId: string,
+    links: AssetIncomeLinkInput[],
+    version?: string,
+  ): Promise<TransactionAssetLinks> => {
+    const { data } = await api.put(`/assets/income-links/${transactionId}`, { links, version })
     return data
   },
   buy: async (
@@ -2172,6 +2314,19 @@ export const reports = {
   cashFlow: async (months = 6, interval = 'daily', baseline = false, accountIds?: string[]): Promise<ReportResponse> => {
     const extra = acctIdsParam(accountIds)
     const { data } = await api.get('/reports/cash-flow', { params: { months, interval, baseline, ...(extra.params ?? {}) }, ...(extra.paramsSerializer ? { paramsSerializer: extra.paramsSerializer } : {}) })
+    return data
+  },
+  // The cash flow report with one projected payment moved. A POST so the
+  // amount and dates travel in the body, not in a logged query string.
+  // workspaceId pins the request to the workspace the form was filled in.
+  cashFlowScenario: async (
+    body: { months: number; interval: string; baseline: boolean; account_ids?: string[] } & CashFlowTimingChange,
+    workspaceId?: string | null,
+  ): Promise<ReportResponse> => {
+    const { data } = await api.post('/reports/cash-flow/scenario', body, {
+      ...readOnly,
+      ...workspaceHeader(workspaceId),
+    })
     return data
   },
   // `month` is "YYYY-MM"; the response covers it and the `months - 1` before it.
@@ -2422,6 +2577,8 @@ export interface ProviderSettingStatus {
   name: string
   configured: boolean
   can_store_secrets: boolean
+  /** The fields a workspace can replace with its own, when the provider takes them. */
+  workspace_fields?: string[] | null
   fields: Record<string, {
     configured: boolean
     source: 'app' | 'environment' | 'none'
@@ -2430,6 +2587,15 @@ export interface ProviderSettingStatus {
   }>
   /** Callback URL to register with the provider, derived from the server URL. */
   redirect_uri?: string | null
+}
+
+export interface WorkspaceProviderCredentialStatus {
+  workspace_id: string
+  name: string
+  creator_email: string | null
+  connections: number
+  has_credentials: boolean
+  invalid: boolean
 }
 
 export interface TimezoneSetting {
@@ -2531,6 +2697,19 @@ export const admin = {
   ): Promise<ProviderSettingStatus> => {
     const { data } = await api.patch(`/admin/provider-settings/${encodeURIComponent(provider)}`, { values })
     return data
+  },
+  workspaceProviderCredentials: async (provider: string): Promise<WorkspaceProviderCredentialStatus[]> => {
+    const { data } = await api.get(`/admin/provider-settings/${encodeURIComponent(provider)}/workspaces`)
+    return data
+  },
+  setWorkspaceProviderCredentials: async (provider: string, workspaceId: string, values: Record<string, string>): Promise<void> => {
+    await api.put(
+      `/admin/provider-settings/${encodeURIComponent(provider)}/workspaces/${encodeURIComponent(workspaceId)}`,
+      { values },
+    )
+  },
+  removeWorkspaceProviderCredentials: async (provider: string, workspaceId: string): Promise<void> => {
+    await api.delete(`/admin/provider-settings/${encodeURIComponent(provider)}/workspaces/${encodeURIComponent(workspaceId)}`)
   },
   getSetting: async (key: string): Promise<AppSetting> => {
     const { data } = await api.get(`/admin/settings/${key}`)
@@ -2662,9 +2841,25 @@ export const search = {
 
 // App-level feature flags (whether optional modules like agents are mounted)
 export interface AppInfo {
-  features: { agents: boolean; tesouro_direto?: boolean; performance_benchmarks?: boolean; plugins?: boolean; document_ai?: boolean; voice_input?: boolean; managed?: boolean }
+  features: { agents: boolean; tesouro_direto?: boolean; performance_benchmarks?: boolean; plugins?: boolean; document_ai?: boolean; voice_input?: boolean; category_fallback?: boolean; category_fallback_settings?: boolean; managed?: boolean }
   /** The operator's page for the account holder's subscription; only a hosted instance sends one. */
   account_management_url?: string | null
+}
+
+// Filling in a holding's values before it was added (ADR 0080).
+export const priceHistory = {
+  gaps: async (): Promise<PriceHistoryGaps> => {
+    const { data } = await api.get('/price-history/gaps')
+    return data
+  },
+  fill: async (assetId: string, symbol: string): Promise<PriceHistoryFillResult> => {
+    const { data } = await api.post(`/price-history/assets/${assetId}/fill`, { symbol })
+    return data
+  },
+  remove: async (assetId: string): Promise<{ removed: number }> => {
+    const { data } = await api.delete(`/price-history/assets/${assetId}`)
+    return data
+  },
 }
 
 export const info = {
@@ -2672,6 +2867,81 @@ export const info = {
     const { data } = await api.get('/info')
     return data
   },
+}
+
+// What happens to a transaction no rule categorized (ADR 0076) -- only
+// reachable when info.features.category_fallback === true.
+export type CategoryFallbackMode = 'suggest' | 'apply'
+
+export interface CategoryFallback {
+  agent_id: string | null
+  mode: CategoryFallbackMode
+  agents: { id: string; name: string; model: string | null }[]
+  /** Name of the picked agent, also when it belongs to another member. */
+  agent_name: string | null
+  agent_is_mine: boolean
+  /** Uncategorized transactions the agent has not read yet. */
+  waiting: number
+  /** Of those, the ones from before the agent was picked: read only on request. */
+  older: number
+  /** Suggestions waiting for a person. */
+  pending: number
+  last_run_at: string | null
+}
+
+export interface CategorySuggestion {
+  transaction_id: string
+  description: string
+  payee: string | null
+  date: string
+  amount: string
+  type: 'debit' | 'credit'
+  currency: string
+  category_id: string
+  category_name: string
+  confidence: number | null
+}
+
+/** An uncategorized transaction with a description like another's. */
+export interface SimilarTransaction {
+  transaction_id: string
+  description: string
+  payee: string | null
+  date: string
+  amount: string
+  type: 'debit' | 'credit'
+  currency: string
+  suggested_category_id: string | null
+}
+
+export interface CategoryRuleHint {
+  field: 'payee_id' | 'payee' | 'description'
+  value: string
+  label: string
+  category_id: string
+  category_name: string
+  count: number
+}
+
+export const categoryFallback = {
+  get: async (): Promise<CategoryFallback> => (await api.get('/category-fallback')).data,
+  update: async (body: { agent_id: string | null; mode: CategoryFallbackMode }): Promise<CategoryFallback> =>
+    (await api.put('/category-fallback', body)).data,
+  runNow: async (): Promise<{ queued: boolean }> => (await api.post('/category-fallback/run')).data,
+  /** Suggestions waiting for a person, shown in Rules > Waiting for you. */
+  suggestions: async (): Promise<CategorySuggestion[]> => (await api.get('/category-fallback/suggestions')).data,
+  accept: async (transactionIds: string[]): Promise<{ changed: number; rule_hints: CategoryRuleHint[] }> =>
+    (await api.post('/category-fallback/suggestions/accept', { transaction_ids: transactionIds })).data,
+  reject: async (transactionIds: string[]): Promise<{ rejected: number }> =>
+    (await api.post('/category-fallback/suggestions/reject', { transaction_ids: transactionIds })).data,
+  /** File each transaction under the category the person chose: the agent's or another. */
+  decide: async (
+    decisions: { transaction_id: string; category_id: string }[],
+  ): Promise<{ changed: number; rule_hints: CategoryRuleHint[] }> =>
+    (await api.post('/category-fallback/suggestions/decide', { decisions })).data,
+  /** The newest similar ones, at most 499, and how many there are in all. */
+  similar: async (transactionId: string): Promise<{ transactions: SimilarTransaction[]; total: number }> =>
+    (await api.get(`/category-fallback/suggestions/${transactionId}/similar`)).data,
 }
 
 // Document reading -- only reachable when info.features.document_ai === true.

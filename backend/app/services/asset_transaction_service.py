@@ -254,8 +254,8 @@ async def _load_txs(
 _USER_SOURCES = frozenset({"manual", "import"})
 
 
-def _raise_if_provider_trade(tx: AssetTransaction) -> None:
-    if tx.source not in _USER_SOURCES:
+def _raise_if_provider_trade(tx: AssetTransaction, asset: Asset) -> None:
+    if tx.source not in _USER_SOURCES and asset.connection_id is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This trade comes from a connected bank and its sync keeps it up to date.",
@@ -423,7 +423,11 @@ def _raise_if_too_large_to_store(transactions: list[AssetTransaction], asset: As
 
 
 async def recompute_and_cache(
-    session: AsyncSession, asset: Asset, *, from_sync: bool = False
+    session: AsyncSession,
+    asset: Asset,
+    *,
+    from_sync: bool = False,
+    provider_units: Optional[Decimal] = None,
 ) -> None:
     """Recompute the derived position from the ledger and cache it on the asset.
 
@@ -434,6 +438,9 @@ async def recompute_and_cache(
 
     A synced holding keeps the units its provider reports, and is never closed
     by its ledger, unless the sync itself asks for the replay (`from_sync`).
+    The sync passes the position the provider reports as `provider_units`: the
+    trades match it only within a tolerance, and the holding and today's value
+    both take the provider's count.
     """
     keeps_units = asset.connection_id is not None and not from_sync and bool(asset.units)
     reported_units = asset.units
@@ -443,7 +450,10 @@ async def recompute_and_cache(
     txs = list(result.scalars().all())
     pos = _recompute(txs)
 
-    asset.units = reported_units if keeps_units else pos["units"]
+    if provider_units is not None:
+        asset.units = provider_units
+    else:
+        asset.units = reported_units if keeps_units else pos["units"]
     asset.average_price = pos["average_price"]
     asset.realized_gain = pos["realized_gain"].quantize(Decimal("0.01"))
     asset.purchase_price = (
@@ -482,7 +492,7 @@ def _tx_to_read(tx: AssetTransaction, asset: Optional[Asset] = None) -> AssetTra
         notes=tx.notes,
         old_units=tx.old_units,
         new_units=tx.new_units,
-        asset_name=asset.name if asset else None,
+        asset_name=(asset.display_name or asset.name) if asset else None,
         ticker=asset.ticker if asset else None,
         currency=asset.currency if asset else None,
         logo_url=asset.logo_url if asset else None,
@@ -703,7 +713,6 @@ async def update_transaction(
     tx = result.scalar_one_or_none()
     if tx is None:
         return None
-    _raise_if_provider_trade(tx)
     # Resolve and lock the holding before anything is read off the row or
     # mutated: a buy this request only adds a note to may have been edited down
     # to fewer units while it waited, and the checks below have to see the units
@@ -721,6 +730,7 @@ async def update_transaction(
     tx = await _reload_transaction(session, tx_id, workspace_id)
     if tx is None:
         return None
+    _raise_if_provider_trade(tx, asset)
     fields = data.model_dump(exclude_unset=True)
     if fields.keys() - {"notes"}:
         _raise_if_synced(asset)
@@ -790,7 +800,6 @@ async def delete_transaction(
     tx = result.scalar_one_or_none()
     if tx is None:
         return None
-    _raise_if_provider_trade(tx)
     # Asset lock first, as in update_transaction and delete_asset: the delete
     # of the entry flushes after it, never before.
     asset = await _lock_asset(session, tx.asset_id, workspace_id)
@@ -802,6 +811,7 @@ async def delete_transaction(
     tx = await _reload_transaction(session, tx_id, workspace_id)
     if tx is None:
         return None
+    _raise_if_provider_trade(tx, asset)
     others = [t for t in await _load_txs(session, tx.asset_id, refresh=True) if t.id != tx.id]
     # The recompute would clamp a sell that needed the entry's units, which
     # changes the realized gain and can close the holding.
