@@ -83,13 +83,14 @@ workflow starts. `uv` may be missing; ask before installing it.
    git merge main
    ```
 
-3. Set the new Securo version, the `version` in `backend/pyproject.toml`, in
-   `docker-compose.prod.yml`: the frontend build arg `VITE_APP_VERSION` and the
-   image tags `hearth-backend:<version>-hearth` and
-   `hearth-frontend:<version>-hearth`. Update the versions in its row of the
-   fork-changes table below to match, and commit both files, for example as
-   `build: tag the production images <version>-hearth`. Do this on every sync,
-   even when the merge did not touch the file: the app shows
+3. Check the Securo version on every sync, even when the merge did not touch
+   `docker-compose.prod.yml`. Take the `version` in `backend/pyproject.toml`
+   and compare it with the frontend build arg `VITE_APP_VERSION` and the image
+   tags `hearth-backend:<version>-hearth` and `hearth-frontend:<version>-hearth`
+   in `docker-compose.prod.yml`. If they differ, set all three to it, update
+   the versions in that file's row of the fork-changes table below to match,
+   and commit both files, for example as
+   `build: tag the production images <version>-hearth`. The app shows
    `VITE_APP_VERSION` as its running version, so a stale value makes it offer
    an update that is already installed.
 
