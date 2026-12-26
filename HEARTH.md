@@ -35,12 +35,14 @@ Its feature map and the rules the code keeps still apply.
 
 Pass `--repo` to every `gh` command: no default repository is set, and in a
 fork `gh` may pick the parent. Issues are enabled on `iamdhrutipatel/hearth`
-and track the work on Hearth; bugs in upstream Securo go to Securo's tracker.
+and track the work on Hearth. Bugs in Securo itself belong on Securo's
+tracker, which is public: open one there only when the user asks.
 
 ## Making a change
 
 1. Open an issue on `iamdhrutipatel/hearth` for the piece of work, with the
-   matching template: Bug Report or Feature Request.
+   matching template: Bug Report for a bug, Feature Request for anything
+   else, such as a feature, docs or a chore.
 2. Branch from an up-to-date `hearth` as
    `<type>/<issue>-<short-description>`, for example
    `fix/6-frontend-version-label`.
@@ -51,8 +53,9 @@ and track the work on Hearth; bugs in upstream Securo go to Securo's tracker.
 5. Push to `origin` and open a PR into `iamdhrutipatel/hearth:hearth` whose
    description includes `Closes #<issue>`, so merging it closes the issue.
 
-The `pr-preparation` skill automates these steps and reads its project rules
-from `.pr-preparation.yml`.
+The `pr-preparation` skill automates steps 2 to 5 and reads its project rules
+from `.pr-preparation.yml`. When the branch name carries the issue number, it
+adds `Closes #<issue>` to the PR description.
 
 A PR that adds a hearth-only feature, for example something for the household,
 also adds a bullet to "What Hearth adds" in `README.md` in the same PR, so the
