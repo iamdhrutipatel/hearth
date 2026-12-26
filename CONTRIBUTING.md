@@ -223,7 +223,7 @@ scripts/     → Development utilities
 - Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) for bugs
 - Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) for ideas
 - Check existing issues before opening a new one
-- Issues are disabled on the Hearth repository; report problems with the Securo application itself on [Securo's issue tracker](https://github.com/securo-finance/securo/issues)
+- Report problems with the Securo application itself on [Securo's issue tracker](https://github.com/securo-finance/securo/issues)
 
 ## License
 

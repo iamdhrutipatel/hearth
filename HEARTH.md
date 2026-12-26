@@ -34,20 +34,28 @@ Its feature map and the rules the code keeps still apply.
 | `upstream` | `securo-finance/securo` |
 
 Pass `--repo` to every `gh` command: no default repository is set, and in a
-fork `gh` may pick the parent. Issues are disabled on `iamdhrutipatel/hearth`.
+fork `gh` may pick the parent. Issues are enabled on `iamdhrutipatel/hearth`
+and track the work on Hearth. Bugs in Securo itself belong on Securo's
+tracker, which is public: open one there only when the user asks.
 
 ## Making a change
 
-1. Branch from an up-to-date `hearth` as `<type>/<short-description>`, for
-   example `fix/dashboard-chart-axis`.
-2. Commit with a Conventional Commit subject, for example
+1. Open an issue on `iamdhrutipatel/hearth` for the piece of work, with the
+   matching template: Bug Report for a bug, Feature Request for anything
+   else, such as a feature, docs or a chore.
+2. Branch from an up-to-date `hearth` as
+   `<type>/<issue>-<short-description>`, for example
+   `fix/6-frontend-version-label`.
+3. Commit with a Conventional Commit subject, for example
    `docs: add hearth instructions`. Add no AI attribution: no
    `Co-Authored-By` trailer and no "Generated with" line.
-3. Run the checks in `.pr-preparation.yml` for the areas you changed.
-4. Push to `origin` and open a PR into `iamdhrutipatel/hearth:hearth`.
+4. Run the checks in `.pr-preparation.yml` for the areas you changed.
+5. Push to `origin` and open a PR into `iamdhrutipatel/hearth:hearth` whose
+   description includes `Closes #<issue>`, so merging it closes the issue.
 
-The `pr-preparation` skill automates these steps and reads its project rules
-from `.pr-preparation.yml`.
+The `pr-preparation` skill automates steps 2 to 5 and reads its project rules
+from `.pr-preparation.yml`. When the branch name carries the issue number, it
+adds `Closes #<issue>` to the PR description.
 
 A PR that adds a hearth-only feature, for example something for the household,
 also adds a bullet to "What Hearth adds" in `README.md` in the same PR, so the
