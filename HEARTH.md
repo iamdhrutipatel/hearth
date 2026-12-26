@@ -81,11 +81,27 @@ workflow starts. `uv` may be missing; ask before installing it.
    git switch hearth && git pull --ff-only origin hearth
    git switch -c chore/sync-securo-YYYYMMDD
    git merge main
+   ```
+
+3. Check the Securo version on every sync, even when the merge did not touch
+   `docker-compose.prod.yml`. Take the `version` in `backend/pyproject.toml`
+   and compare it with the frontend build arg `VITE_APP_VERSION` and the image
+   tags `hearth-backend:<version>-hearth` and `hearth-frontend:<version>-hearth`
+   in `docker-compose.prod.yml`. If they differ, set all three to it, update
+   the versions in that file's row of the fork-changes table below to match,
+   and commit both files, for example as
+   `build: tag the production images <version>-hearth`. The app shows
+   `VITE_APP_VERSION` as its running version, so a stale value makes it offer
+   an update that is already installed.
+
+4. Push the branch and open the PR:
+
+   ```bash
    git push -u origin HEAD
    gh pr create --repo iamdhrutipatel/hearth --base hearth --head chore/sync-securo-YYYYMMDD
    ```
 
-3. After the PR merges, the user decides when to back up and rebuild the
+5. After the PR merges, the user decides when to back up and rebuild the
    running app:
 
    ```bash
@@ -98,7 +114,7 @@ workflow starts. `uv` may be missing; ask before installing it.
 
    The rebuild runs database migrations. Previous images stay tagged by
    version, so a rollback is possible; restoring a backup needs the user's
-   approval. Do not run step 3 while the Safety note above is in force.
+   approval. Do not run step 5 while the Safety note above is in force.
 
 ## Fork changes to Securo files
 
@@ -111,7 +127,7 @@ merge cleanly. Put new hearth-only content in hearth-only files instead.
 | `CONTRIBUTING.md` | Hearth name, an "About This Fork" section, clone URL, branch-from-`hearth` step and a few wording tweaks; the rest is Securo's text |
 | `AGENTS.md` | Pointer to this file on the first line |
 | `.gitignore` | Local-only ignores appended at the end |
-| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.28.0-hearth` and `hearth-frontend:0.28.0-hearth`; project name is `hearth` instead of `securo`, so the stack gets its own `hearth_*` volumes |
+| `docker-compose.prod.yml` | Build the images from source and tag them `hearth-backend:0.28.0-hearth` and `hearth-frontend:0.28.0-hearth`; build the frontend with `VITE_APP_VERSION` `0.28.0`, the version the app shows as running; project name is `hearth` instead of `securo`, so the stack gets its own `hearth_*` volumes |
 | `frontend/index.html` | App name `Hearth` in `<title>` and the name meta tags |
 | `frontend/public/manifest.json` | `name` and `short_name` are `Hearth` |
 | `frontend/src/components/auth-brand-panel.tsx` | Login side panel shows `t('app.name')` instead of the literal `Securo` (one line) |

@@ -313,12 +313,13 @@ git push origin main</pre></div></div>
           <div class="step"><div class="num">2</div><div><strong>Merge <code>main</code> into a sync branch</strong><pre>git switch hearth
 git pull --ff-only origin hearth
 git switch -c chore/sync-securo-YYYYMMDD
-git merge main
-git push -u origin HEAD</pre></div></div>
-          <div class="step"><div class="num">3</div><div><strong>Open the PR into <code>hearth</code></strong><pre>gh pr create --repo iamdhrutipatel/hearth \
+git merge main</pre></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Check the Securo version</strong><p class="tiny">On every sync, compare the <code>version</code> in <code>backend/pyproject.toml</code> with <code>docker-compose.prod.yml</code>: the frontend build arg <code>VITE_APP_VERSION</code> and the image tags <code>hearth-backend:&lt;version&gt;-hearth</code> and <code>hearth-frontend:&lt;version&gt;-hearth</code>. If they differ, set them to it, update the fork-changes table in <code>HEARTH.md</code> to match, and commit both files. The app shows <code>VITE_APP_VERSION</code> as its running version.</p></div></div>
+          <div class="step"><div class="num">4</div><div><strong>Push and open the PR into <code>hearth</code></strong><pre>git push -u origin HEAD
+gh pr create --repo iamdhrutipatel/hearth \
   --base hearth --head chore/sync-securo-YYYYMMDD</pre></div></div>
-          <div class="step"><div class="num">4</div><div><strong>Merge with a merge commit</strong><p class="tiny">Not squash and not rebase, so later syncs stay conflict-free.</p></div></div>
-          <div class="step"><div class="num">5</div><div><strong>Back up, then rebuild when you decide</strong><p class="tiny">After the merge, the user chooses when to take a <code>pg_dump</code> backup and rebuild the running app. The rebuild runs database migrations.</p></div></div>
+          <div class="step"><div class="num">5</div><div><strong>Merge with a merge commit</strong><p class="tiny">Not squash and not rebase, so later syncs stay conflict-free.</p></div></div>
+          <div class="step"><div class="num">6</div><div><strong>Back up, then rebuild when you decide</strong><p class="tiny">After the merge, the user chooses when to take a <code>pg_dump</code> backup and rebuild the running app. The rebuild runs database migrations.</p></div></div>
         </div>
       </div>
 

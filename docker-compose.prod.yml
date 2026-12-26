@@ -272,7 +272,7 @@ services:
     build:
       context: ./frontend
       args:
-        VITE_APP_VERSION: "0.25.0"
+        VITE_APP_VERSION: "0.28.0"
     image: hearth-frontend:0.28.0-hearth
     ports:
       - "${FRONTEND_PORT:-3000}:8080"
