@@ -1,12 +1,16 @@
+import functools
 import re
 import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Literal, Optional, cast
+from typing import Iterable, Literal, Optional, ParamSpec, TypeVar, cast
 
 from sqlalchemy import (
     ARRAY,
     CursorResult,
+    Numeric,
     Uuid,
     and_,
     any_,
@@ -16,6 +20,7 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
+    not_,
     or_,
     select,
     tuple_,
@@ -42,10 +47,11 @@ from app.core.shared_scope import (
     invited_group_member_ids,
     viewer_member_predicate,
 )
-from app.models.transaction import USER_EDITED_KEY, Transaction
+from app.models.transaction import USER_EDITED_KEY, Transaction, mark_payee_removed
+from app.models.transaction_category_line import TransactionCategoryLine
 from app.models.reimbursement_allocation import ReimbursementAllocation
 from app.models.transaction_attachment import TransactionAttachment
-from app.models.account import Account
+from app.models.account import Account, account_shown_name
 from app.models.account_card import AccountCard
 from app.models.bank_connection import BankConnection
 from app.models.category import Category
@@ -66,30 +72,50 @@ from app.schemas.transaction import (
 )
 from app.schemas.transaction_split import TransactionSplitInput, TransactionSplitsInput
 from app.services import (
+    asset_income_service,
     category_line_service,
     notification_service,
     reconciliation_service,
     reimbursement_service,
+    rule_asset_links,
     split_service,
 )
 from app.services.account_service import get_account, get_running_balances
-from app.services.primary_restamp_service import typed_primary_amount
+from app.services.primary_restamp_service import RATE_SCALE, typed_primary_amount
 from app.services.credit_card_service import (
     apply_effective_date,
     bill_purchase_window,
     cc_cycle_bill_due_dates,
+    start_after_published_bill,
 )
-from app.services.rule_service import apply_rules_to_transaction
+from app.services.reimbursement_netting import excess_rows, tag_reimbursed_parts
+from app.services.rule_service import (
+    apply_rules_to_transaction,
+    keep_sharing_rule,
+    link_posted_row,
+    share_by_rule,
+    settle_rows_by_rule,
+)
 from app.services.transfer_detection_service import detect_transfer_pairs
 from app.services.fx_rate_service import (
     ACCOUNT_AMOUNT_FROM_BANK,
     ACCOUNT_AMOUNT_FROM_USER,
+    PrimaryStamp,
     convert as fx_convert,
+    has_exact_date_rate,
+    rates_in_callers_transaction,
+    resolve_primary_stamp,
     stamp_account_amount,
     stamp_primary_amount,
 )
 from app.services.viewer_currency import viewer_currency
 from app.services._query_filters import (
+    counts_as_spending,
+    is_income,
+    is_money_back,
+    others_in_stamp,
+    share_by_line,
+    pnl_direction,
     CATEGORY_LINE,
     any_line_in,
     any_unmapped_pnl_line,
@@ -112,6 +138,28 @@ from app.services._query_filters import (
     member_shares,
 )
 from app.services.recurring_transaction_service import _advance_date
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _rates_with_the_write(
+    write: Callable[_P, Awaitable[_R]],
+) -> Callable[_P, Awaitable[_R]]:
+    """Store a rate this write fetches on demand with the write itself.
+
+    Outside this, the FX service commits the request's session as soon as it
+    fetches a missing rate, which also stores the half-done row; a write that
+    then fails would leave it behind (#2549). Inside, the rate is written in a
+    savepoint and goes in, or out, with the write's own commit."""
+
+    @functools.wraps(write)
+    async def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with rates_in_callers_transaction():
+            return await write(*args, **kwargs)
+
+    return run
 
 
 async def _candidate_foreign_category_ids(
@@ -364,6 +412,37 @@ ReimbursementFilter = Literal["linked", "anchor", "counterpart", "unlinked"]
 FLAG_DUE_SOON_DAYS = 7
 
 
+def _counts_in_total(direction: str, category_ids: Optional[Iterable[uuid.UUID]] = None):
+    """SQL filter for a transaction list: the row, or a category line of it,
+    counts in the income or in the expense total (`is_money_back`). With
+    `category_ids`, the line that counts is one in those categories, so a
+    credit part salary and part refund is no spending of Salary."""
+    counting = [Category.treat_as_transfer.is_(False), Category.is_ignored.is_(False)]
+    if category_ids is not None:
+        counting.append(Category.id.in_(category_ids))
+    if direction == "expense":
+        shared = (
+            [shared_row_where(lambda c: c.money_back_amount.is_not(None))]
+            if row_security.enabled() else []
+        )
+        return or_(
+            counts_as_spending(Transaction.category_id),
+            and_(
+                Transaction.type == "credit",
+                any_line_in(select(Category.id).where(Category.is_income.is_(False), *counting)),
+            ),
+            *shared,
+        )
+    has_lines = exists().where(TransactionCategoryLine.transaction_id == Transaction.id)
+    return and_(
+        is_income(Transaction.category_id),
+        or_(
+            not_(has_lines),
+            any_line_in(select(Category.id).where(Category.is_income.is_(True), *counting)),
+        ),
+    )
+
+
 async def _shared_lines_share(
     session: AsyncSession, scope_ids, primary, share_fraction, *, transfer: bool
 ) -> dict:
@@ -374,15 +453,17 @@ async def _shared_lines_share(
     part. Postgres says, without the categories, how much of its lines is out
     of P/L (`transfer` False: for the rows only partly out, the share that
     moves from income or expense to excluded) or transfer-like (`transfer`
-    True: what the transfer filter counts of it, all excluded).
+    True: what the transfer filter counts of it, all excluded). With
+    `transfer` False, `"money_back"` is the part of the credits' counting
+    lines that takes off spending instead of adding to income (#1177).
     """
     c = shared_classification().c
     if transfer:
-        amount = c.transfer_amount
+        amount, back = c.transfer_amount, literal(None, Numeric)
         own = c.transfer.is_(False)
         which = (Transaction.transfer_pair_id.is_(None),)
     else:
-        amount = c.outside_amount
+        amount, back = c.outside_amount, c.money_back_amount
         own = c.lines_counting.is_(True)
         # Only what the summary counted: not a row out for another reason.
         which = (counts_as_pnl(Transaction.category_id),)
@@ -391,21 +472,22 @@ async def _shared_lines_share(
     # joined as a table instead, the planner guesses the function's size and
     # scans the whole transactions table to keep a handful of rows (#753).
     lines = (
-        select(c.transaction_id, amount.label("amount"))
-        .where(amount.is_not(None), own)
+        select(c.transaction_id, amount.label("amount"), back.label("back"))
+        .where(or_(amount.is_not(None), back.is_not(None)), own)
         .cte("shared_lines")
         .prefix_with("MATERIALIZED")
     )
     ids = func.array(select(lines.c.transaction_id).scalar_subquery(), type_=ARRAY(Uuid))
-    rows = await session.execute(
-        select(
-            Transaction.type,
-            func.sum(
-                func.abs(primary * lines.c.amount * literal_column("1.0"))
-                / func.nullif(func.abs(Transaction.amount), 0)
-                * share_fraction
-            ),
+
+    def share_of(part):
+        return func.sum(
+            func.abs(primary * part * literal_column("1.0"))
+            / func.nullif(func.abs(Transaction.amount), 0)
+            * share_fraction
         )
+
+    rows = await session.execute(
+        select(Transaction.type, share_of(lines.c.amount), share_of(lines.c.back))
         .join(lines, lines.c.transaction_id == Transaction.id)
         .where(
             Transaction.id == any_(ids),
@@ -415,7 +497,12 @@ async def _shared_lines_share(
         )
         .group_by(Transaction.type)
     )
-    return {row_type: Decimal(str(total or 0)) for row_type, total in rows}
+    out: dict = {}
+    for row_type, total, money_back in rows:
+        out[row_type] = Decimal(str(total or 0))
+        if money_back:
+            out["money_back"] = out.get("money_back", Decimal("0")) + Decimal(str(money_back))
+    return out
 
 
 async def get_transactions(
@@ -456,6 +543,7 @@ async def get_transactions(
     include_summary: bool = False,
     user_pnl_only: bool = False,
     exclude_ignored: bool = False,
+    exclude_hidden_from_dashboard: bool = False,
     flagged_only: bool = False,
     flag_due: Optional[FlagDue] = None,
     unpaid_only: bool = False,
@@ -464,6 +552,7 @@ async def get_transactions(
     include_running_balance: bool = False,
     primary_currency: Optional[str] = None,
     workspace_only: bool = False,
+    open_accounts_only: bool = False,
 ) -> tuple[list[Transaction], int, Optional[dict]]:
     """List transactions for a workspace.
 
@@ -481,6 +570,11 @@ async def get_transactions(
     from this workspace asks for it: the write that would clear the row is
     scoped to this workspace, so a shared row from another one stays pending
     forever (the unread queue and the dashboard's categorize counter, #469).
+
+    `open_accounts_only` drops rows of closed accounts. The dashboard's
+    categorize counter leaves them out (#2172), so the list it opens does too;
+    report drill-downs keep them, as a closed account's history stays in the
+    period totals (#1112).
     """
     # In "accrual" mode, bucket/order by effective_date so list filters
     # line up with the cash-flow view used by the dashboard and reports.
@@ -732,6 +826,18 @@ async def get_transactions(
         if row_security.enabled():
             # The category of a row shared from another workspace is hidden.
             base_query = base_query.where(~shared_row_where(lambda c: c.ignored))
+    if exclude_hidden_from_dashboard:
+        # Display only (#2056): the dashboard's list asks for it, while its
+        # totals come from the dashboard summary, which still counts the row.
+        # Like every filter here, the summary below covers what the list shows.
+        # The flag belongs to the workspace that set it, like a flag: a share
+        # of another workspace's row is never hidden by the owner's choice.
+        base_query = base_query.where(
+            or_(
+                Transaction.workspace_id != workspace_id,
+                Transaction.hide_from_dashboard.is_(False),
+            )
+        )
     if flagged_only or flag_due is not None:
         base_query = base_query.where(_flagged_in_workspace(workspace_id, flag_due))
     if unpaid_only:
@@ -752,6 +858,30 @@ async def get_transactions(
         # Not a value of the `type` column: a transfer is still stored as a
         # credit or a debit, so this narrows to the transfer family instead.
         base_query = base_query.where(is_transfer_row())
+    elif txn_type in ("income", "expense"):
+        # Not a stored type either: the total a row counts in (#1177). The
+        # dashboard's cards open their rows this way. A split credit can be
+        # part income and part money back, so it lists in both.
+        in_total = _counts_in_total(
+            txn_type, set(filter_category_ids) | foreign_cat_ids if filter_category_ids else None
+        )
+        if user_pnl_only and from_date and to_date and not account_ids and not account_id:
+            # An expense paid back more than in full is income for the excess,
+            # as on the card (ADR 0033). Picked accounts count full amounts.
+            if primary_currency is None:
+                from app.models.user import User
+
+                list_user = await session.get(User, user_id)
+                primary_currency = list_user.primary_currency if list_user else None
+            over = await excess_rows(
+                session, user_id, workspace_id, txn_type, from_date, to_date,
+                accounting_mode=accounting_mode or "cash",
+                primary_currency=primary_currency,
+                category_ids=set(filter_category_ids) if filter_category_ids else None,
+            )
+            if over:
+                in_total = or_(in_total, Transaction.id.in_(over))
+        base_query = base_query.where(in_total)
     elif txn_type:
         base_query = base_query.where(Transaction.type == txn_type)
     if status:
@@ -791,6 +921,8 @@ async def get_transactions(
             base_query = base_query.where(amount_expr <= max_amount)
     if account_types:
         base_query = base_query.where(Account.type.in_(account_types))
+    if open_accounts_only:
+        base_query = base_query.where(Account.is_closed.is_(False))
     if linked_card_ids:
         # A card final is scoped to its account. Filtering by AccountCard.id
         # avoids matching an unrelated account that happens to share the same
@@ -818,11 +950,100 @@ async def get_transactions(
     #       case on Bradesco).
     # Without bill_id (cycle-math cycles or non-CC), apply the date window
     # straight to all txs.
+    from sqlalchemy import and_ as _and
+
+    # Single-account date window: if it is exactly one bill cycle of a
+    # credit card account, membership is bill-based, not window-based.
+    # A manual effective_bill_date names a bill by its DUE date, and a
+    # due date can sit inside the NEXT cycle's purchase window (close 24
+    # / due 18: the Aug bill is due 08-18, inside the Sep window 07-24 to
+    # 08-23), so window bucketing put overridden txs on the wrong bill
+    # and emptied their own bill (issue #563). The rule: no override
+    # stays in the window exactly as before; an override belongs to this
+    # bill when it falls after the previous bill's due date and on or
+    # before this bill's due date, so every override date maps to
+    # exactly one bill. Any other window shape, or an account whose
+    # close/due days make two bills share a due date (degenerate), keeps
+    # the historical behavior untouched. A published bill (`bill_id`)
+    # applies the same rule to its rows without a bill link, so an
+    # override set before its bill was published still lands on that bill
+    # and on no other bar.
+    cycle = None
+    if from_date is not None and to_date is not None:
+        # The list endpoint funnels the single account_id param into
+        # account_ids, so accept either shape when exactly one account
+        # is in scope. `account_ids` wins over `account_id`, as in the
+        # account filter above, so the calendar is the listed account's.
+        if account_ids:
+            single_account = account_ids[0] if len(account_ids) == 1 else None
+        else:
+            single_account = account_id
+        if single_account is not None:
+            acct_row = (
+                await session.execute(
+                    select(
+                        Account.type,
+                        Account.statement_close_day,
+                        Account.payment_due_day,
+                    ).where(Account.id == single_account)
+                )
+            ).first()
+            if acct_row is not None and acct_row[0] == "credit_card":
+                cycle = cc_cycle_bill_due_dates(
+                    from_date, to_date, acct_row[1], acct_row[2]
+                )
+                if cycle is not None and bill_id is None and unbilled_only:
+                    # Same start as the bar's totals (see
+                    # `start_after_published_bill`).
+                    from app.models.credit_card_bill import CreditCardBill  # local — avoid cycle
+
+                    latest_due = await session.scalar(
+                        select(func.max(CreditCardBill.due_date)).where(
+                            CreditCardBill.account_id == single_account,
+                            CreditCardBill.due_date < cycle["this"],
+                        )
+                    )
+                    cycle = start_after_published_bill(
+                        cycle, from_date, acct_row[1], latest_due,
+                    )
+    if cycle is not None and bill_id is not None:
+        # A published bill's view sends its due-to-due window, which can
+        # also read as the purchase cycle of a later bill (close 6 / due 5).
+        # The rule only holds when that cycle is this bill's own.
+        from app.models.credit_card_bill import CreditCardBill  # local — avoid cycle
+
+        bill_due = await session.scalar(
+            select(CreditCardBill.due_date).where(CreditCardBill.id == bill_id)
+        )
+        if bill_due != cycle["this"]:
+            cycle = None
+    override = Transaction.effective_bill_date
+    # Bill-based membership of this one cycle; None for any other window.
+    in_cycle = None
+    # Only the cycle still open today also catches overrides past its own
+    # bill (issue #162): no bar exists for those yet.
+    past_this_bill = None
+    if (
+        cycle is not None
+        and not cycle["degenerate"]
+        and from_date is not None
+        and to_date is not None
+    ):
+        in_cycle = or_(
+            _and(
+                override.is_(None),
+                filter_date_col >= from_date,
+                filter_date_col <= to_date,
+            ),
+            _and(override > cycle["prev"], override <= cycle["this"]),
+        )
+        if to_date >= app_today():
+            past_this_bill = override > cycle["this"]
     if bill_id is not None:
         from app.models.credit_card_bill import CreditCardBill  # local — avoid cycle
         bill_predicates = [Transaction.bill_id == bill_id]
         if from_date or to_date:
-            from sqlalchemy import and_ as _and, not_ as _not
+            from sqlalchemy import not_ as _not
             # Resolve the active bill's due_date once so we can trust
             # cycle-math classification when Pluggy hasn't tagged a tx yet.
             active_due_subq = (
@@ -859,37 +1080,59 @@ async def get_transactions(
             ]
             # Same placement as the bill's totals: an unlinked purchase
             # counts on the bill its cycle closes into, so one made after
-            # the close stays off it (internal QA task 801).
-            close_day = (await session.execute(
-                select(Account.statement_close_day)
-                .join(CreditCardBill, CreditCardBill.account_id == Account.id)
-                .where(CreditCardBill.id == bill_id)
-            )).scalar_one_or_none()
-            unlinked_clauses.append(in_bill_window(
-                filter_date_col, from_date, to_date,
-                bill_purchase_window(from_date, to_date, close_day), active_due_subq,
-            ))
+            # the close stays off it (internal QA task 801). When the window
+            # is one of this card's cycles, it already is that purchase
+            # window, and an override joins the bill whose due date it
+            # names, as on the unbilled bars (#806).
+            purchase_window: Optional[tuple[date, date]]
+            if (
+                in_cycle is not None
+                and cycle is not None
+                and from_date is not None
+                and to_date is not None
+            ):
+                purchase_window = (from_date, to_date)
+            else:
+                close_day = (await session.execute(
+                    select(Account.statement_close_day)
+                    .join(CreditCardBill, CreditCardBill.account_id == Account.id)
+                    .where(CreditCardBill.id == bill_id)
+                )).scalar_one_or_none()
+                purchase_window = bill_purchase_window(from_date, to_date, close_day)
+            placed = in_bill_window(
+                filter_date_col, from_date, to_date, purchase_window, active_due_subq,
+            )
+            if in_cycle is not None and cycle is not None:
+                placed = or_(
+                    _and(override.is_(None), placed),
+                    _and(override > cycle["prev"], override <= cycle["this"]),
+                )
+            unlinked_clauses.append(placed)
             bill_predicates.append(_and(*unlinked_clauses))
         base_query = base_query.where(or_(*bill_predicates))
     else:
         # Cycle-math fallback (no bill_id was passed). The opt-in
-        # `unbilled_only` flag is for callers that need the in-progress
-        # cycle on a CC account whose date window may overlap a closed
-        # bill's range — they ask us to exclude already-billed txs so the
-        # in-progress bar / list doesn't double-count them. The global
-        # /transactions list and other generic callers leave it False.
+        # `unbilled_only` flag is for callers that need a cycle without a
+        # published bill on a CC account whose date window may overlap a
+        # closed bill's range — they ask us to exclude already-billed txs so
+        # the bar / list doesn't double-count them. The global /transactions
+        # list and other generic callers leave it False.
         if unbilled_only:
             base_query = base_query.where(Transaction.bill_id.is_(None))
-        # Forward-pointing override catch (issue #162): a manual override
-        # pointing past this cycle's right edge (e.g., user wants the tx
-        # on a future bill that doesn't exist yet) won't fit any closed
-        # bill window either — past bills are by definition behind us.
-        # Honor the user's explicit intent by including those orphans in
-        # the in-progress cycle so the tx stays visible until a real bill
-        # eventually anchors it. Limited to `unbilled_only` so the global
-        # /transactions list isn't reshaped by the same rule.
-        if unbilled_only and to_date is not None:
-            from sqlalchemy import and_ as _and
+        if unbilled_only and in_cycle is not None:
+            # Same bill-based rule as a published bill's cycle, so an
+            # override lands on the one unbilled bar whose due date it
+            # names (#806). A closed cycle whose bill is not published yet
+            # has later bars after it, so it does not catch overrides past
+            # its bill: catching there counted the row twice.
+            if past_this_bill is not None:
+                in_cycle = or_(in_cycle, past_this_bill)
+            base_query = base_query.where(in_cycle)
+        elif unbilled_only and to_date is not None:
+            # Forward-pointing override catch (issue #162) for windows that
+            # are not one cycle: a manual override pointing past this
+            # window's right edge won't fit any closed bill window either,
+            # so the window keeps it visible until a real bill anchors it.
             window_clauses = []
             if from_date:
                 window_clauses.append(filter_date_col >= from_date)
@@ -897,69 +1140,17 @@ async def get_transactions(
             base_query = base_query.where(or_(
                 _and(*window_clauses),
                 _and(
-                    Transaction.effective_bill_date.is_not(None),
-                    Transaction.effective_bill_date > to_date,
+                    override.is_not(None),
+                    override > to_date,
                 ),
             ))
+        elif in_cycle is not None:
+            base_query = base_query.where(in_cycle)
         else:
-            # Single-account date window: if it is exactly one bill cycle of
-            # a credit card account, membership is bill-based, not
-            # window-based. A manual effective_bill_date names a bill by its
-            # DUE date, and a due date can sit inside the NEXT cycle's
-            # purchase window (close 24 / due 18: the Aug bill is due 08-18,
-            # inside the Sep window 07-24 to 08-23), so window bucketing
-            # put overridden txs on the wrong bill and emptied their own
-            # bill (issue #563). The rule: no override stays in the window
-            # exactly as before; an override belongs to this bill when it
-            # falls after the previous bill's due date and on or before
-            # this bill's due date, so every override date maps to exactly
-            # one bill. Any other window shape, or an account whose
-            # close/due days make two bills share a due date (degenerate),
-            # keeps the historical behavior untouched.
-            cycle = None
-            if from_date is not None and to_date is not None:
-                # The list endpoint funnels the single account_id param into
-                # account_ids, so accept either shape when exactly one
-                # account is in scope.
-                single_account = account_id
-                if single_account is None and account_ids is not None and len(account_ids) == 1:
-                    single_account = account_ids[0]
-                if single_account is not None:
-                    acct_row = (
-                        await session.execute(
-                            select(
-                                Account.type,
-                                Account.statement_close_day,
-                                Account.payment_due_day,
-                            ).where(Account.id == single_account)
-                        )
-                    ).first()
-                    if acct_row is not None and acct_row[0] == "credit_card":
-                        cycle = cc_cycle_bill_due_dates(
-                            from_date, to_date, acct_row[1], acct_row[2]
-                        )
-            if cycle is None or cycle["degenerate"]:
-                if from_date:
-                    base_query = base_query.where(filter_date_col >= from_date)
-                if to_date:
-                    base_query = base_query.where(filter_date_col <= to_date)
-            else:
-                from sqlalchemy import and_ as _and
-
-                override = Transaction.effective_bill_date
-                base_query = base_query.where(
-                    or_(
-                        _and(
-                            override.is_(None),
-                            filter_date_col >= from_date,
-                            filter_date_col <= to_date,
-                        ),
-                        _and(
-                            override > cycle["prev"],
-                            override <= cycle["this"],
-                        ),
-                    )
-                )
+            if from_date:
+                base_query = base_query.where(filter_date_col >= from_date)
+            if to_date:
+                base_query = base_query.where(filter_date_col <= to_date)
     if search:
         term = f"%{search}%"
         base_query = base_query.where(
@@ -1117,9 +1308,14 @@ async def get_transactions(
         # The part takes the abs, the fraction keeps its sign: a sync that
         # shrinks the row below the other members' shares leaves the viewer
         # a negative remainder, and the dashboard counts it that way.
+        # A credit in a spending category is money back on it (#1177): it
+        # comes off the expense total instead of adding to income.
         parts_query = with_category_lines(
             select(
-                Transaction.type,
+                case(
+                    (is_money_back(line_category_id()), literal("money_back")),
+                    else_=Transaction.type,
+                ).label("type"),
                 pnl_filter.label("counts"),
                 (func.abs(line_primary_or_amount(viewer)) * viewer_share_fraction).label("amount"),
             ).select_from(Transaction)
@@ -1127,6 +1323,10 @@ async def get_transactions(
         if filter_category_ids:
             all_filter_cat_ids = list(set(filter_category_ids) | foreign_cat_ids)
             parts_query = parts_query.where(line_category_id().in_(all_filter_cat_ids))
+        if txn_type == "income":
+            parts_query = parts_query.where(is_income(line_category_id()))
+        elif txn_type == "expense":
+            parts_query = parts_query.where(counts_as_spending(line_category_id()))
         if txn_type == "transfer":
             # The rows qualify by holding a transfer part; their income and
             # expense parts are not what this filter asks about.
@@ -1161,6 +1361,8 @@ async def get_transactions(
                 income += row_total
             elif row_type == "debit":
                 expense += row_total
+            elif row_type == "money_back":
+                expense -= row_total
         if row_security.enabled() and not filter_category_ids:
             # The same rows as the parts above: with the default scope read
             # as two arms, `base_query` alone has no workspace filter. Only
@@ -1174,6 +1376,10 @@ async def get_transactions(
                 viewer_share_fraction,
                 transfer=txn_type == "transfer",
             )
+            # Counted as income above, whole: the lines were hidden.
+            money_back = lines.pop("money_back", Decimal("0"))
+            income -= money_back
+            expense -= money_back
             if txn_type != "transfer":
                 income -= lines.get("credit", Decimal("0"))
                 expense -= lines.get("debit", Decimal("0"))
@@ -1212,7 +1418,7 @@ async def get_transactions(
             (Transaction.has_category_lines.is_(True), literal("")),
             else_=Category.name,
         ),
-        "account": Account.name,
+        "account": account_shown_name(),
         "type": Transaction.type,
         "status": Transaction.status,
         "created_at": Transaction.created_at,
@@ -1324,10 +1530,12 @@ async def get_transactions(
                                 )
         # Paybacks recorded on these rows, so reopening one shows it.
         # Only on the viewer's own rows: another member's row could point at
-        # a group the viewer can't see.
+        # a group the viewer can't see. A payback recorded in the payer's
+        # workspace counts too: only a credit's owner can point a settlement
+        # at it (#2207), and what is left to link must match what the API
+        # takes.
         settled = await session.execute(
             select(GroupSettlement).where(
-                GroupSettlement.workspace_id == workspace_id,
                 GroupSettlement.receiver_transaction_id.in_(
                     [tx.id for tx in transactions if tx.user_id == user_id]
                 ),
@@ -1349,9 +1557,16 @@ async def get_transactions(
             if split_ids:
                 matched_rows = await session.execute(
                     select(CATEGORY_LINE.transaction_id, func.sum(CATEGORY_LINE.amount))
+                    .join(Transaction, Transaction.id == CATEGORY_LINE.transaction_id)
+                    .join(Category, Category.id == CATEGORY_LINE.category_id)
                     .where(
                         CATEGORY_LINE.transaction_id.in_(split_ids),
                         CATEGORY_LINE.category_id.in_(all_filter_cat_ids),
+                        # Of a credit, only the lines on the listed total's side.
+                        *([or_(
+                            Transaction.type != "credit",
+                            Category.is_income.is_(txn_type == "income"),
+                        )] if txn_type in ("income", "expense") else []),
                     )
                     .group_by(CATEGORY_LINE.transaction_id)
                 )
@@ -1371,11 +1586,28 @@ async def get_transactions(
                         Decimal(str(line.amount))
                         for line in tx.category_lines
                         if category_counts_as_pnl(line.category)
+                        # A card's own list counts only the lines on its side.
+                        and (
+                            txn_type not in ("income", "expense")
+                            or pnl_direction(tx.type, line.category) == txn_type
+                        )
                     ),
                     Decimal("0"),
                 )
                 if part != abs(Decimal(str(tx.amount))):
                     _set_matched_part(tx, part)
+
+        if user_pnl_only and txn_type in ("income", "expense"):
+            await tag_reimbursed_parts(
+                session, transactions, user_id, workspace_id, txn_type,
+                accounting_mode=accounting_mode or "cash",
+                primary_currency=primary_currency,
+                category_ids=set(filter_category_ids) if filter_category_ids else None,
+            )
+            _tag_settled_lines(
+                transactions, settled_by, txn_type,
+                set(filter_category_ids) | foreign_cat_ids if filter_category_ids else None,
+            )
 
         if include_running_balance and from_date and primary_currency:
             running_account = await _running_balance_account(
@@ -1385,9 +1617,10 @@ async def get_transactions(
                     category_id, category_ids, payee_id, search, uncategorized,
                     txn_type, tags, status, currency, account_types, transaction_ids,
                     min_amount is not None, max_amount is not None,
-                    exclude_transfers, user_pnl_only, exclude_ignored, flagged_only, flag_due is not None,
+                    exclude_transfers, user_pnl_only, exclude_ignored, exclude_hidden_from_dashboard,
+                    flagged_only, flag_due is not None,
                     unpaid_only, unread_only, reimbursement is not None,
-                    group_id,
+                    open_accounts_only, group_id,
                     # `bill_id` and `unbilled_only` pick a card's statement
                     # window, not a smaller ledger: the walk still covers
                     # every row that moves the balance (#920).
@@ -1420,6 +1653,41 @@ def _set_matched_part(tx: Transaction, part: Decimal) -> None:
         tx.matched_amount_primary = (
             Decimal(str(tx.amount_primary)) * part / abs(Decimal(str(tx.amount)))
         ).quantize(Decimal("0.01"))
+
+
+def _tag_settled_lines(
+    transactions: list[Transaction],
+    settled_by: dict[uuid.UUID | None, list[GroupSettlement]],
+    direction: str,
+    category_ids: Optional[set[uuid.UUID]],
+) -> None:
+    """Add to `reimbursed_part` what settlements take off the listed lines of
+    a split credit, in the cents the totals take (`share_by_line`)."""
+    for tx in transactions:
+        settlements = settled_by.get(tx.id)
+        if not settlements or tx.type != "credit" or tx.matched_amount is None:
+            continue
+        lines = [
+            (line.category_id, Decimal(str(line.amount)), category_counts_as_pnl(line.category))
+            for line in tx.category_lines or ()
+        ]
+        listed = {
+            line.category_id
+            for line in tx.category_lines or ()
+            if pnl_direction(tx.type, line.category) == direction
+            and (category_ids is None or line.category_id in category_ids)
+        }
+
+        def part_of(share: Decimal) -> Decimal:
+            parts = share_by_line(None, share, lines)
+            return sum((part for category, part in parts if category in listed), Decimal("0"))
+
+        settled = sum((Decimal(str(one.amount)) for one in settlements), Decimal("0"))
+        tx.reimbursed_part = (tx.reimbursed_part or Decimal("0")) + part_of(settled)
+        if tx.amount_primary is not None:
+            tx.reimbursed_part_primary = (tx.reimbursed_part_primary or Decimal("0")) + part_of(
+                others_in_stamp(settled, tx.amount, tx.amount_primary)
+            )
 
 
 def _scope_as_union() -> bool:
@@ -1733,6 +2001,11 @@ async def _tag_shared_view(
             set_committed_value(tx, "is_flagged", False)
             set_committed_value(tx, "flag_due_date", None)
             set_committed_value(tx, "flag_note", None)
+            # Hiding from the dashboard belongs to the workspace that set it
+            # (#2056): cleared on another workspace's row, kept on this one's,
+            # whose dashboard list leaves it out for every member.
+            if tx.workspace_id != workspace_id:
+                set_committed_value(tx, "hide_from_dashboard", False)
 
 
 async def get_transaction(
@@ -1775,6 +2048,7 @@ async def get_transaction(
     return transaction
 
 
+@_rates_with_the_write
 async def create_transaction(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -1815,6 +2089,7 @@ async def create_transaction(
         workspace_id=workspace_id,
         account_id=data.account_id,
         category_id=data.category_id,  # use provided category if given
+        payee=data.payee_raw,
         payee_id=data.payee_id,
         external_id=data.external_id,
         description=data.description,
@@ -1853,6 +2128,8 @@ async def create_transaction(
         await apply_rules_to_transaction(
             session, user_id, transaction, skip_category_rules=splits_by_category
         )
+    else:
+        await keep_sharing_rule(session, transaction)
 
     # Stamp primary currency amount (manual override or auto)
     if data.amount_primary is not None or data.fx_rate_used is not None:
@@ -1879,12 +2156,18 @@ async def create_transaction(
     # rows that were already there are never paired on the strength of a
     # third one arriving.
     await detect_transfer_pairs(session, workspace_id, candidate_ids=[transaction.id])
+    # Shared only now, so a row the step above paired as a transfer is not;
+    # linked to a holding only now for the same reason.
+    if data.splits is None:
+        await share_by_rule(session, transaction)
+    await rule_asset_links.link_rows(session, [transaction])
 
     await session.commit()
     await session.refresh(transaction, ["category", "splits", "category_lines"])
     return transaction
 
 
+@_rates_with_the_write
 async def create_installment_series(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -1900,8 +2183,9 @@ async def create_installment_series(
     total_installments, installment_total_amount = amount * installments)
     plus its 1-based installment_number, so the existing sync dedup matches
     bank-synced installments against these rows. The first parcel uses the
-    requested status ("posted" by default); subsequent ones are created
-    "pending". Month-end clamping is handled by the shared recurrence helper.
+    requested status ("posted" by default); subsequent ones use
+    ``data.installments_status`` ("pending" by default, "posted" only on an
+    account without a bank connection). Month-end clamping is handled by the shared recurrence helper.
     """
     base = data.base
     n = data.installments
@@ -1925,6 +2209,8 @@ async def create_installment_series(
     account = account_result.scalar_one_or_none()
     if not account:
         raise ValueError("Account not found")
+    if data.installments_status == "posted" and account.connection_id is not None:
+        raise ValueError("Future installments cannot be posted on a bank-connected account")
 
     await _ensure_category_in_workspace(session, workspace_id, base.category_id)
     await _ensure_payee_in_workspace(session, workspace_id, base.payee_id)
@@ -1953,6 +2239,7 @@ async def create_installment_series(
             workspace_id=workspace_id,
             account_id=base.account_id,
             category_id=base.category_id,
+            payee=base.payee_raw,
             payee_id=base.payee_id,
             description=base.description,
             amount=base.amount,
@@ -1960,7 +2247,7 @@ async def create_installment_series(
             date=installment_date,
             type=base.type,
             source="manual",
-            status=data.first_installment_status if i == 1 else "pending",
+            status=data.first_installment_status if i == 1 else data.installments_status,
             notes=base.notes,
             effective_bill_date=base.effective_bill_date,
             installment_number=i,
@@ -1987,6 +2274,8 @@ async def create_installment_series(
             await apply_rules_to_transaction(session, user_id, tx, skip_category_rules=True)
         elif not base.category_id:
             await apply_rules_to_transaction(session, user_id, tx)
+        else:
+            await keep_sharing_rule(session, tx)
         if base.fx_rate_used is not None:
             _apply_fx_override(tx, tx.amount, None, base.fx_rate_used)
             await _keep_typed_primary(session, tx, user_id)
@@ -2003,6 +2292,20 @@ async def create_installment_series(
     if base.splits is not None:
         await session.flush()
         await notification_service.expenses_shared(session, user_id, created)
+        # Shared as entered, so no rule shares them; one may still link them.
+        if any(rule_asset_links.pending(tx) for tx in created):
+            await detect_transfer_pairs(session, workspace_id, candidate_ids=[tx.id for tx in created])
+            await rule_asset_links.link_rows(session, created)
+    else:
+        # As a single entry does, find a transfer leg first, so a parcel
+        # that pairs as one is not shared or linked to a holding. Only when a
+        # rule would do either: otherwise a series is created as it always was.
+        if any(
+            getattr(tx, "_sharing_rule", None) is not None or rule_asset_links.pending(tx)
+            for tx in created
+        ):
+            await detect_transfer_pairs(session, workspace_id, candidate_ids=[tx.id for tx in created])
+        await settle_rows_by_rule(session, created)
 
     await session.commit()
     for tx in created:
@@ -2010,6 +2313,7 @@ async def create_installment_series(
     return created
 
 
+@_rates_with_the_write
 async def create_transfer(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -2168,6 +2472,9 @@ async def get_transfer_candidates(
         return []
     if await reimbursement_service.is_linked(session, anchor.id):
         return []
+    # Pairing either would be refused (`ensure_can_be_transfer`).
+    if await asset_income_service.is_linked(session, anchor.id):
+        return []
 
     opposing_type = "credit" if anchor.type == "debit" else "debit"
     from_date = anchor.date - timedelta(days=window_days)
@@ -2183,6 +2490,7 @@ async def get_transfer_candidates(
             Transaction.transfer_pair_id.is_(None),
             Transaction.has_category_lines.is_(False),
             ~reimbursement_service.linked_clause(),
+            ~asset_income_service.linked_clause(),
             Transaction.source != "opening_balance",
             Transaction.date >= from_date,
             Transaction.date <= to_date,
@@ -2305,6 +2613,7 @@ async def link_existing_as_transfer(
         await _ensure_not_mortgage_linked(session, workspace_id, tx)
         _ensure_not_split_by_category(tx)
         await reimbursement_service.ensure_can_be_transfer(session, tx.id)
+        await asset_income_service.ensure_can_be_transfer(session, tx.id)
 
     if txns[0].account_id == txns[1].account_id:
         raise ValueError("Transactions must be in different accounts")
@@ -2326,6 +2635,7 @@ async def link_existing_as_transfer(
     return debit_tx, credit_tx
 
 
+@_rates_with_the_write
 async def create_transfer_counterpart(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -2353,6 +2663,7 @@ async def create_transfer_counterpart(
     await _ensure_not_mortgage_linked(session, workspace_id, anchor)
     _ensure_not_split_by_category(anchor)
     await reimbursement_service.ensure_can_be_transfer(session, anchor.id)
+    await asset_income_service.ensure_can_be_transfer(session, anchor.id)
 
     to_result = await session.execute(
         select(Account)
@@ -2437,12 +2748,23 @@ async def _resync_bill_link_from_override(
         return
     override = transaction.effective_bill_date
     if override is not None:
+        # A card can have one bill per currency on the same due date (a BRL
+        # card with a USD bill): prefer the row's currency, then the account's,
+        # then the lowest id so the pick never depends on storage order. Older
+        # bills may store the code in lower case, so both sides are upper-cased.
         bill = (
             await session.execute(
-                select(CreditCardBill).where(
+                select(CreditCardBill)
+                .where(
                     CreditCardBill.account_id == account.id,
                     CreditCardBill.due_date == override,
                 )
+                .order_by(
+                    case((func.upper(CreditCardBill.currency) == (transaction.currency or "").upper(), 0), else_=1),
+                    case((func.upper(CreditCardBill.currency) == (account.currency or "").upper(), 0), else_=1),
+                    CreditCardBill.id,
+                )
+                .limit(1)
             )
         ).scalar_one_or_none()
         transaction.bill_id = bill.id if bill is not None else None
@@ -2589,6 +2911,7 @@ async def _apply_update_to_row(
         session, user_id, tx, update_data, amount_primary_shown
     )
     stamp_user_id = tx.user_id or user_id
+    amount_changed = "amount" in update_data and update_data["amount"] != tx.amount
     has_fx_override = "amount_primary" in update_data or "fx_rate_used" in update_data
     override_amount_primary = update_data.get("amount_primary")
     override_fx_rate = update_data.get("fx_rate_used")
@@ -2696,10 +3019,15 @@ async def _apply_update_to_row(
 
     # Refresh effective_date when the purchase date, account, or the manual
     # bill-cycle override changed. Also re-link bill_id when the override
-    # changed so the tx moves into the right cycle (issue #92 manual override).
-    if "date" in update_data or "account_id" in update_data or "effective_bill_date" in update_data:
+    # changed so the tx moves into the right cycle (issue #92 manual override),
+    # or when the currency of a row filed on a due date changed: that date can
+    # hold one bill per currency.
+    relink_bill = "effective_bill_date" in update_data or (
+        "currency" in update_data and tx.effective_bill_date is not None
+    )
+    if "date" in update_data or "account_id" in update_data or relink_bill:
         account_for_tx = await session.get(Account, tx.account_id)
-        if "effective_bill_date" in update_data:
+        if relink_bill:
             await _resync_bill_link_from_override(session, tx, account_for_tx)
         apply_effective_date(tx, account_for_tx)
 
@@ -2767,12 +3095,159 @@ async def _apply_update_to_row(
             if paired_date_changed:
                 paired_account = await session.get(Account, paired_tx.account_id)
                 apply_effective_date(paired_tx, paired_account)
+            if paired_amount_changed:
+                # The other leg's people shares follow its new amount too;
+                # typed ones that no longer add up refuse the whole edit,
+                # which is only committed at its end.
+                paired_before = await notification_service.shares_of(session, paired_tx.id)
+                await split_service.follow_amount(session, paired_tx)
+                if paired_before:
+                    await notification_service.expenses_shared(
+                        session, user_id, [paired_tx], before=paired_before
+                    )
 
     if splits_payload is not None:
         before = await notification_service.shares_of(session, tx.id)
         await split_service.replace_splits(session, tx, splits_payload, user_id)
         await session.flush()
         await notification_service.expenses_shared(session, user_id, [tx], before=before)
+    elif amount_changed:
+        # A new amount without new splits: the people's shares follow it.
+        # Typed shares that no longer add up were refused before any write.
+        before = await notification_service.shares_of(session, tx.id)
+        await split_service.follow_amount(session, tx)
+        await session.flush()
+        await notification_service.expenses_shared(session, user_id, [tx], before=before)
+
+
+@dataclass(frozen=True)
+class ConversionPreview:
+    """The conversion an edit would store; a stamp of None is one only the save
+    can resolve. `from_market` is False for a figure somebody typed."""
+
+    stamp: PrimaryStamp
+    from_market: bool
+
+
+async def preview_conversion(
+    session: AsyncSession, user_id: uuid.UUID, tx: Transaction, update_data: dict
+) -> Optional[ConversionPreview]:
+    """What `_apply_update_to_row` would do to the conversion, without writing.
+
+    In the row owner's currency, like the stored one. None when the edit leaves
+    the conversion as it is. Raises the ValueError the save would refuse a
+    conversion with. Never reaches the rate provider, so a stamp whose rate is
+    not from the row's own date is an estimate.
+    """
+    update_data = await _fx_override_in_owner_currency(session, user_id, tx, update_data)
+    amount = update_data.get("amount", tx.amount)
+    currency = update_data.get("currency", tx.currency)
+    override_primary = update_data.get("amount_primary")
+    override_rate = update_data.get("fx_rate_used")
+    if override_primary is not None or override_rate is not None:
+        typed_row = Transaction()
+        _apply_fx_override(typed_row, amount, override_primary, override_rate)
+        return ConversionPreview(
+            PrimaryStamp(typed_row.amount_primary, typed_row.fx_rate_used, True), False
+        )
+    if {"amount_primary", "fx_rate_used"} & update_data.keys():
+        return ConversionPreview(PrimaryStamp(None, None, False), True)
+
+    def changed(*fields: str) -> bool:
+        return any(f in update_data and update_data[f] != getattr(tx, f) for f in fields)
+
+    drops_typed = changed("amount", "currency", "account_id")
+    never_stamped = tx.amount_primary is None and bool(
+        {"amount", "currency", "date"} & update_data.keys()
+    )
+    heals_on_post = (
+        tx.status == "pending"
+        and update_data.get("status") == "posted"
+        and (tx.amount_primary is None or tx.fx_rate_used is None or tx.fx_rate_used == 1)
+    )
+    if not (drops_typed or changed("date") or never_stamped or heals_on_post):
+        return None
+
+    owner = await session.get(User, tx.user_id or user_id)
+    if owner is None:
+        return None
+    if same_currency(currency, owner.primary_currency) and same_currency(tx.currency, currency):
+        # In the owner's currency before and after: no conversion to show.
+        return None
+    on_date = update_data.get("date", tx.date)
+    try:
+        stamp = await resolve_primary_stamp(
+            session, owner.primary_currency, amount, currency, on_date, allow_fetch=False
+        )
+    except MoneyOutOfRange:
+        if await has_exact_date_rate(session, currency, owner.primary_currency, on_date):
+            raise
+        # Only the estimate is too large: the save may fetch a rate that fits.
+        stamp = PrimaryStamp(None, None, False)
+    typed = None if drops_typed else typed_primary_amount(tx, owner.primary_currency)
+    if typed is not None:
+        stamp = PrimaryStamp(*typed, True)
+    if (
+        stamp.rate_is_exact_date
+        and stamp.fx_rate_used is not None
+        and tx.fx_rate_used is not None
+        and stamp.amount_primary == tx.amount_primary
+        and stamp.fx_rate_used.quantize(RATE_SCALE) == tx.fx_rate_used.quantize(RATE_SCALE)
+    ):
+        return None
+    return ConversionPreview(stamp, typed is None)
+
+
+async def preview_transfer_cascade(
+    session: AsyncSession, tx: Transaction, update_data: dict, apply_to_transfer_pair: bool
+) -> list[str]:
+    """The fields `_apply_update_to_row` would change on the other side of a transfer.
+
+    Raises the MoneyOutOfRange the save would refuse the other side's amount with.
+    """
+    if tx.transfer_pair_id is None:
+        return []
+    paired_tx = (
+        await session.execute(
+            select(Transaction).where(
+                Transaction.transfer_pair_id == tx.transfer_pair_id,
+                Transaction.id != tx.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if paired_tx is None:
+        return []
+
+    fields = {"date", "description", "notes"} & update_data.keys()
+    if apply_to_transfer_pair:
+        fields |= {"category_id"} & update_data.keys()
+    if update_data.get("description") == tx.description:
+        fields.discard("description")
+    if paired_tx.source == "sync":
+        fields.discard("date")
+    cascades = {f for f in fields if update_data[f] != getattr(paired_tx, f)}
+
+    amount = update_data.get("amount")
+    # An equal amount on a synced row is dropped before the save cascades it.
+    resent_by_sync = tx.source == "sync" and amount == tx.amount
+    if amount is not None and paired_tx.source != "sync" and not resent_by_sync:
+        currency = update_data.get("currency", tx.currency)
+        if currency == paired_tx.currency:
+            follows = amount != paired_tx.amount
+        elif tx.transfer_amount_explicit or paired_tx.transfer_amount_explicit:
+            follows = False
+        else:
+            on_date = update_data.get("date", tx.date)
+            # Without the date's own rate only the save knows the amount.
+            follows = True
+            if await has_exact_date_rate(session, currency, paired_tx.currency, on_date):
+                converted, _ = await fx_convert(
+                    session, amount, currency, paired_tx.currency, on_date, allow_fetch=False
+                )
+                follows = bounded_conversion(converted, "amount") != paired_tx.amount
+        if follows:
+            cascades.add("amount")
+    return sorted(cascades)
 
 
 # Columns that decide how a transaction moves a balance. Changing any of them
@@ -2876,6 +3351,7 @@ def _mark_user_edited_hold(row: Transaction, row_update: dict) -> None:
     row.raw_data = {**raw, USER_EDITED_KEY: True}
 
 
+@_rates_with_the_write
 async def update_transaction(
     session: AsyncSession,
     transaction_id: uuid.UUID,
@@ -2887,6 +3363,7 @@ async def update_transaction(
     if not transaction:
         return None
 
+    was_pending = transaction.status == "pending"
     update_data = data.model_dump(exclude_unset=True)
     apply_to_transfer_pair = update_data.pop("apply_to_transfer_pair", False)
     apply_to = update_data.pop("apply_to", "this")
@@ -2995,6 +3472,21 @@ async def update_transaction(
             new_amount=row_update.get("amount"),
             new_type=row_update.get("type"),
             adds_splits=row.id == transaction.id and bool(splits_payload and splits_payload.splits),
+        )
+        # Shares the edit doesn't replace follow the new amount; typed ones
+        # that no longer add up refuse it here, before anything is written.
+        if (
+            row_update.get("amount") is not None
+            and row_update["amount"] != row.amount
+            and (row.id != transaction.id or splits_payload is None)
+        ):
+            await split_service.check_amount(session, row, row_update["amount"])
+        await asset_income_service.check_edit(
+            session,
+            row,
+            new_amount=row_update.get("amount"),
+            new_type=row_update.get("type"),
+            new_currency=row_update.get("currency"),
         )
         if row.source == "sync":
             for field in ("amount", "date"):
@@ -3107,78 +3599,87 @@ async def update_transaction(
         for row in rows:
             await category_line_service.replace_lines(session, row, lines_payload)
 
-    amount_changed = any(
-        "amount" in row_update and row_update["amount"] != row.amount
-        for row, row_update, _ in prepared_rows
-    )
-    for row, row_update, row_splits in prepared_rows:
-        _mark_user_edited_hold(row, row_update)
-        await _apply_update_to_row(
-            session,
-            user_id,
-            row,
-            row_update,
-            apply_to_transfer_pair,
-            row_splits,
-            amount_primary_shown=amount_primary_shown if row.id == transaction.id else None,
+    # A rate fetched while the rows are stamped waits for the commit below:
+    # committing it mid-edit would store the new amount before a later
+    # refusal, and a retry with that amount would no longer move the shares.
+    with rates_in_callers_transaction():
+        amount_changed = any(
+            "amount" in row_update and row_update["amount"] != row.amount
+            for row, row_update, _ in prepared_rows
         )
+        for row, row_update, row_splits in prepared_rows:
+            _mark_user_edited_hold(row, row_update)
+            if "payee_id" in row_update and row_update["payee_id"] is None and row.payee_id:
+                mark_payee_removed(row)
+            await _apply_update_to_row(
+                session,
+                user_id,
+                row,
+                row_update,
+                apply_to_transfer_pair,
+                row_splits,
+                amount_primary_shown=amount_primary_shown if row.id == transaction.id else None,
+            )
 
-    # Splitting happens after the column updates, against the final amount,
-    # on every installment the edit reaches.
-    if lines_payload is not None and lines_payload.lines:
-        await session.flush()
-        for row in rows:
-            await category_line_service.replace_lines(session, row, lines_payload)
-    elif {"type", "account_id"} & update_data.keys():
-        # Every split installment the edit reached, not only the one opened.
-        await session.flush()
-        for row in rows:
-            if row.has_category_lines:
-                await category_line_service.validate_existing_lines(session, row)
+        # Splitting happens after the column updates, against the final amount,
+        # on every installment the edit reaches.
+        if lines_payload is not None and lines_payload.lines:
+            await session.flush()
+            for row in rows:
+                await category_line_service.replace_lines(session, row, lines_payload)
+        elif {"type", "account_id"} & update_data.keys():
+            # Every split installment the edit reached, not only the one opened.
+            await session.flush()
+            for row in rows:
+                if row.has_category_lines:
+                    await category_line_service.validate_existing_lines(session, row)
 
-    # A changed parcel amount makes the stored series total stale, whatever
-    # the scope was: "this" reprices one parcel, "future"/"all" reprice
-    # several. Recompute from the rows themselves so the two always agree.
-    if amount_changed and _is_installment(transaction):
-        await session.flush()
-        await _resync_installment_series_total(session, workspace_id, transaction)
+        # A changed parcel amount makes the stored series total stale, whatever
+        # the scope was: "this" reprices one parcel, "future"/"all" reprice
+        # several. Recompute from the rows themselves so the two always agree.
+        if amount_changed and _is_installment(transaction):
+            await session.flush()
+            await _resync_installment_series_total(session, workspace_id, transaction)
 
-    # A corrected row finds its other leg exactly as a typed one does
-    # (#1802): someone who mistyped the amount, the account or the date
-    # fixes it here, and nothing paired it before. Only the rows this edit
-    # changed are candidates, so the rule holds: two rows the edit left
-    # alone are never linked on the strength of another one being edited.
-    if transfer_candidate_ids:
-        await session.flush()
-        await detect_transfer_pairs(
-            session, workspace_id, candidate_ids=transfer_candidate_ids
-        )
+        # A corrected row finds its other leg exactly as a typed one does
+        # (#1802): someone who mistyped the amount, the account or the date
+        # fixes it here, and nothing paired it before. Only the rows this edit
+        # changed are candidates, so the rule holds: two rows the edit left
+        # alone are never linked on the strength of another one being edited.
+        if transfer_candidate_ids:
+            await session.flush()
+            await detect_transfer_pairs(
+                session, workspace_id, candidate_ids=transfer_candidate_ids
+            )
 
-    # A payback is checked against the amount saved above, in the same commit.
-    from app.services import settlement_service
+        # A payback is checked against the amount saved above, in the same commit.
+        from app.services import settlement_service
 
-    if payback_payload is not None:
-        await session.flush()
-        await settlement_service.replace_receiver_settlements(
-            session, transaction, payback_payload, workspace_id, user_id
-        )
-    if {"amount", "currency", "type"} & update_data.keys():
-        # Every row the edit reached, and the other leg of a transfer, which
-        # follows the amount.
-        await session.flush()
-        reached = list(rows)
-        pair_ids = [row.transfer_pair_id for row in rows if row.transfer_pair_id]
-        if pair_ids:
-            reached += (
-                await session.execute(
-                    select(Transaction).where(
-                        Transaction.transfer_pair_id.in_(pair_ids),
-                        Transaction.id.notin_([row.id for row in rows]),
+        if payback_payload is not None:
+            await session.flush()
+            await settlement_service.replace_receiver_settlements(
+                session, transaction, payback_payload, workspace_id, user_id
+            )
+        if {"amount", "currency", "type"} & update_data.keys():
+            # Every row the edit reached, and the other leg of a transfer, which
+            # follows the amount.
+            await session.flush()
+            reached = list(rows)
+            pair_ids = [row.transfer_pair_id for row in rows if row.transfer_pair_id]
+            if pair_ids:
+                reached += (
+                    await session.execute(
+                        select(Transaction).where(
+                            Transaction.transfer_pair_id.in_(pair_ids),
+                            Transaction.id.notin_([row.id for row in rows]),
+                        )
                     )
-                )
-            ).scalars().all()
-        for row in reached:
-            await settlement_service.check_receiver_settlements(session, row)
+                ).scalars().all()
+            for row in reached:
+                await settlement_service.check_receiver_settlements(session, row)
+
+    if was_pending and transaction.status == "posted":
+        await link_posted_row(session, transaction)
 
     await session.commit()
     await session.refresh(transaction, ["category", "payee_entity", "splits", "category_lines"])
@@ -3207,7 +3708,18 @@ async def bulk_update_category(
     workspace_id: uuid.UUID,
     transaction_ids: list[uuid.UUID],
     category_id: Optional[uuid.UUID] = None,
+    *,
+    only_uncategorized: bool = False,
+    commit: bool = True,
 ) -> int:
+    """Set one category on these transactions.
+
+    `only_uncategorized` is for a category nobody typed (ADR 0076): it writes
+    only rows still without a category, not a transfer leg and not ignored, checked in
+    the update itself, so a person's choice made meanwhile is never replaced.
+    `commit=False` leaves the transaction open for a caller that writes more
+    with it.
+    """
     await _ensure_category_in_workspace(session, workspace_id, category_id)
     # Principal entries keep no category, and a row split across categories
     # keeps its lines; skip both rather than fail the batch.
@@ -3217,6 +3729,12 @@ async def bulk_update_category(
         Transaction.source != MORTGAGE_PRINCIPAL_SOURCE,
         Transaction.has_category_lines.is_(False),
     ]
+    if only_uncategorized:
+        target += [
+            Transaction.category_id.is_(None),
+            Transaction.transfer_pair_id.is_(None),
+            Transaction.is_ignored.is_(False),
+        ]
     # A category change can alter whether an allocated bank payment contributes
     # to balances, either by entering or leaving an ignored category.
     await session.execute(
@@ -3252,7 +3770,8 @@ async def bulk_update_category(
     result = await session.execute(
         update(Transaction).where(*target).values(category_id=category_id)
     )
-    await session.commit()
+    if commit:
+        await session.commit()
     return cast(CursorResult, result).rowcount
 
 
@@ -3527,6 +4046,7 @@ async def bulk_add_to_group(
     return {"updated": updated, "skipped": skipped}
 
 
+@_rates_with_the_write
 async def post_transaction_today(
     session: AsyncSession,
     transaction_id: uuid.UUID,
@@ -3550,6 +4070,7 @@ async def post_transaction_today(
 
     today = app_today()
     previous_date = transaction.date
+    was_pending = transaction.status == "pending"
     transaction.status = "posted"
     transaction.date = today
 
@@ -3574,6 +4095,13 @@ async def post_transaction_today(
                 paired_account = await session.get(Account, paired.account_id)
                 apply_effective_date(paired, paired_account)
                 await _restamp_posted_leg(session, paired, paired_previous_date)
+
+    if previous_date != today:
+        # As an edit of the date does: on its new day it may be a transfer's
+        # other leg, which a linked credit can no longer become.
+        await detect_transfer_pairs(session, workspace_id, candidate_ids=[transaction.id])
+    if was_pending:
+        await link_posted_row(session, transaction)
 
     await session.commit()
     await session.refresh(transaction)
@@ -3637,15 +4165,38 @@ async def mark_transaction_read(
     # The row lock makes a concurrent delete land on the not-found path
     # instead of failing the UPDATE with StaleDataError. There is no refresh
     # after the commit: the session does not expire on commit, so the object
-    # already carries is_read=True, and a refresh could race a delete into
+    # already carries the new is_read, and a refresh could race a delete into
     # ObjectDeletedError.
+    return await _set_transaction_read(session, transaction_id, workspace_id, True)
+
+
+async def mark_transaction_unread(
+    session: AsyncSession,
+    transaction_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> Optional[Transaction]:
+    """Put the "new" marker back on one transaction (issue #2039).
+
+    The way back from opening a row: idempotent like the read call, and
+    scoped to the workspace the same way, so a row shared from another
+    workspace is not found here either.
+    """
+    return await _set_transaction_read(session, transaction_id, workspace_id, False)
+
+
+async def _set_transaction_read(
+    session: AsyncSession,
+    transaction_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    is_read: bool,
+) -> Optional[Transaction]:
     transaction = await get_transaction(
         session, transaction_id, workspace_id, for_update=True
     )
     if not transaction:
         return None
-    if not transaction.is_read:
-        transaction.is_read = True
+    if transaction.is_read != is_read:
+        transaction.is_read = is_read
         await session.commit()
     return transaction
 
