@@ -314,7 +314,7 @@ git push origin main</pre></div></div>
 git pull --ff-only origin hearth
 git switch -c chore/sync-securo-YYYYMMDD
 git merge main</pre></div></div>
-          <div class="step"><div class="num">3</div><div><strong>Check the Securo version</strong><p class="tiny">On every sync, compare the <code>version</code> in <code>backend/pyproject.toml</code> with <code>docker-compose.prod.yml</code>: the frontend build arg <code>VITE_APP_VERSION</code> and the image tags <code>hearth-backend:&lt;version&gt;-hearth</code> and <code>hearth-frontend:&lt;version&gt;-hearth</code>. If they differ, set them to it, update the fork-changes table in <code>HEARTH.md</code> to match, and commit both files. The app shows <code>VITE_APP_VERSION</code> as its running version.</p></div></div>
+          <div class="step"><div class="num">3</div><div><strong>Check the Securo version</strong><p class="tiny">On every sync, compare the <code>version</code> in <code>backend/pyproject.toml</code> with <code>docker-compose.prod.yml</code>: the frontend build arg <code>VITE_APP_VERSION</code> and the image tags <code>hearth-backend:&lt;version&gt;-hearth</code> and <code>hearth-frontend:&lt;version&gt;-hearth</code>. If they differ, set them to it, update the fork-changes table in <code>HEARTH.md</code> to match, and commit both files. The app shows <code>VITE_APP_VERSION</code> as its running version. Hearth CI fails the sync PR while they differ.</p></div></div>
           <div class="step"><div class="num">4</div><div><strong>Push and open the PR into <code>hearth</code></strong><pre>git push -u origin HEAD
 gh pr create --repo iamdhrutipatel/hearth \
   --base hearth --head chore/sync-securo-YYYYMMDD</pre></div></div>

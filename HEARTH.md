@@ -96,7 +96,8 @@ workflow starts. `uv` may be missing; ask before installing it.
    and commit both files, for example as
    `build: tag the production images <version>-hearth`. The app shows
    `VITE_APP_VERSION` as its running version, so a stale value makes it offer
-   an update that is already installed.
+   an update that is already installed. Hearth CI fails the sync PR while they
+   differ (`.github/ci/hearth_check_version.py`).
 
 4. Push the branch and open the PR:
 
