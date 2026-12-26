@@ -32,6 +32,9 @@ def model(arg="0.28.0", backend_tag="0.28.0-hearth", frontend_tag="0.28.0-hearth
             "backend": {"image": backend_image},
             "celery-worker": {"image": backend_image},
             "migrate": {"image": backend_image},
+            # Behind the `plugins` profile, and typed by hand in the file.
+            "plugins-runner": {"image": backend_image},
+            "plugins-egress": {"image": backend_image},
             "frontend": frontend,
             "db": {"image": "docker.io/pgvector/pgvector:pg16"},
             "redis": {"image": "docker.io/library/redis:8-alpine"},
@@ -56,6 +59,16 @@ class SecuroVersion(unittest.TestCase):
         with self.assertRaises(ValueError):
             hcv.securo_version('[tool.other]\nversion = "1.0.0"\n')
 
+    def test_line_reader_handles_comments_and_spacing(self):
+        text = '[ project ]  # the package\nname = "securo"\nversion = "0.28.0" # bumped\n'
+        self.assertEqual(hcv.project_version_from_lines(text), "0.28.0")
+
+    def test_line_reader_ignores_other_tables(self):
+        text = '[tool.x]\nversion = "9.9.9"\n[project]\nversion = "0.28.0"\n'
+        self.assertEqual(hcv.project_version_from_lines(text), "0.28.0")
+        with self.assertRaises(ValueError):
+            hcv.project_version_from_lines('[tool.x]\nversion = "9.9.9"\n')
+
     def test_reads_the_real_pyproject(self):
         version = hcv.securo_version(hcv.PYPROJECT.read_text())
         self.assertRegex(version, r"^\d+\.\d+\.\d+")
@@ -76,10 +89,29 @@ class Check(unittest.TestCase):
 
     def test_flags_each_service_with_a_stale_backend_tag(self):
         errors = hcv.check(model(backend_tag="0.25.0-hearth"), "0.28.0")
-        self.assertEqual(len(errors), 3)
-        for service in ("backend", "celery-worker", "migrate"):
+        self.assertEqual(len(errors), 5)
+        for service in ("backend", "celery-worker", "migrate", "plugins-runner", "plugins-egress"):
             self.assertTrue(any(f"the {service} service" in e for e in errors), service)
         self.assertTrue(all('expected "0.28.0-hearth"' in e for e in errors))
+
+    def test_flags_a_stale_tag_typed_by_hand_on_a_profiled_service(self):
+        compose = model()
+        compose["services"]["plugins-egress"]["image"] = "hearth-backend:0.25.0-hearth"
+        errors = hcv.check(compose, "0.28.0")
+        self.assertEqual(
+            errors,
+            ['the plugins-egress service uses hearth-backend with "0.25.0-hearth", '
+             'expected "0.28.0-hearth"'],
+        )
+
+    def test_checks_images_written_with_a_registry_or_digest(self):
+        compose = model()
+        compose["services"]["frontend"]["image"] = "localhost:5000/hearth-frontend:0.25.0-hearth"
+        compose["services"]["backend"]["image"] = "hearth-backend:0.25.0-hearth@sha256:abc"
+        errors = hcv.check(compose, "0.28.0")
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("the frontend service" in e for e in errors))
+        self.assertTrue(any("the backend service" in e for e in errors))
 
     def test_flags_a_stale_frontend_tag(self):
         errors = hcv.check(model(frontend_tag="0.25.0-hearth"), "0.28.0")
@@ -106,7 +138,7 @@ class Check(unittest.TestCase):
 
     def test_reports_every_problem_at_once(self):
         errors = hcv.check(model(arg="0.25.0", backend_tag="0.25.0-hearth"), "0.28.0")
-        self.assertEqual(len(errors), 4)
+        self.assertEqual(len(errors), 6)
 
 
 class SplitImage(unittest.TestCase):
@@ -114,7 +146,13 @@ class SplitImage(unittest.TestCase):
         self.assertEqual(hcv.split_image("hearth-backend:0.28.0-hearth"), ("hearth-backend", "0.28.0-hearth"))
 
     def test_a_registry_port_is_not_a_tag(self):
-        self.assertEqual(hcv.split_image("localhost:5000/hearth-backend"), ("localhost:5000/hearth-backend", ""))
+        self.assertEqual(hcv.split_image("localhost:5000/hearth-backend"), ("hearth-backend", ""))
+
+    def test_drops_registry_path_and_digest(self):
+        self.assertEqual(
+            hcv.split_image("ghcr.io/me/hearth-backend:1.0.0-hearth@sha256:abc"),
+            ("hearth-backend", "1.0.0-hearth"),
+        )
 
 
 class Script(unittest.TestCase):

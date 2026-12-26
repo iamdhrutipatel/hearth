@@ -165,9 +165,10 @@ jobs:
 
       # Hearth builds its images from source, so no release sets the version
       # the app shows (issue #6). Fail when VITE_APP_VERSION or a hearth image
-      # tag differs from the Securo version in backend/pyproject.toml.
+      # tag differs from the Securo version in backend/pyproject.toml. Every
+      # profile is enabled so the plugins services' tags are checked too.
       - name: Check the build version matches Securo's
         shell: bash
         run: |
-          docker compose -f docker-compose.prod.yml config --format json \
+          docker compose -f docker-compose.prod.yml --profile '*' config --format json \
             | python3 .github/ci/hearth_check_version.py

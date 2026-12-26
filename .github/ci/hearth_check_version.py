@@ -2,8 +2,12 @@
 
 Run in CI as:
 
-    docker compose -f docker-compose.prod.yml config --format json \
+    docker compose -f docker-compose.prod.yml --profile '*' config --format json \
       | python3 .github/ci/hearth_check_version.py
+
+`--profile '*'` matters: without it Compose leaves out the services behind a
+profile, such as `plugins-runner` and `plugins-egress`, whose image tags are
+typed by hand too.
 
 Hearth builds its images from source, so `docker-compose.prod.yml` sets the
 frontend's `VITE_APP_VERSION` build arg and the `hearth-backend` and
@@ -33,27 +37,45 @@ HEARTH_IMAGES = ("hearth-backend", "hearth-frontend")
 TAG_SUFFIX = "-hearth"
 
 
-def securo_version(pyproject_text: str) -> str:
-    """The `version` in the `[project]` table of a pyproject.toml."""
+NO_VERSION = "no version in the [project] table of backend/pyproject.toml"
+
+
+def project_version_from_lines(pyproject_text: str) -> str:
+    """The `[project]` version, read line by line (for Pythons without tomllib)."""
     in_project = False
     for line in pyproject_text.splitlines():
-        stripped = line.strip()
+        stripped = line.split("#", 1)[0].strip()
         if stripped.startswith("["):
-            in_project = stripped == "[project]"
+            in_project = stripped.replace(" ", "") == "[project]"
             continue
         if in_project:
-            match = re.match(r'version\s*=\s*"([^"]+)"\s*(?:#.*)?$', stripped)
+            match = re.match(r'version\s*=\s*"([^"]+)"$', stripped)
             if match:
                 return match.group(1)
-    raise ValueError("no version in the [project] table of backend/pyproject.toml")
+    raise ValueError(NO_VERSION)
+
+
+def securo_version(pyproject_text: str) -> str:
+    """The `version` in the `[project]` table of a pyproject.toml."""
+    try:
+        import tomllib
+    except ImportError:  # Python before 3.11
+        return project_version_from_lines(pyproject_text)
+    version = tomllib.loads(pyproject_text).get("project", {}).get("version")
+    if not isinstance(version, str) or not version:
+        raise ValueError(NO_VERSION)
+    return version
 
 
 def split_image(image: str) -> tuple[str, str]:
-    """Split `name:tag` into its name and tag; the tag is empty when absent."""
-    last = image.rsplit("/", 1)[-1]
-    if ":" not in last:
-        return image, ""
-    name, tag = image.rsplit(":", 1)
+    """An image's bare name and tag, without registry, path or digest.
+
+    `localhost:5000/hearth-backend:1.0.0-hearth@sha256:...` gives
+    `("hearth-backend", "1.0.0-hearth")`; the tag is empty when absent.
+    """
+    reference = image.split("@", 1)[0]
+    path, _, last = reference.rpartition("/")
+    name, _, tag = last.partition(":")
     return name, tag
 
 
@@ -84,7 +106,7 @@ def check(compose: dict, version: str) -> list[str]:
         if tag != expected_tag:
             shown = f'"{tag}"' if tag else "no tag"
             errors.append(
-                f'the {service_name} service uses {name} with {shown}, '
+                f"the {service_name} service uses {name} with {shown}, "
                 f'expected "{expected_tag}"'
             )
     for name in HEARTH_IMAGES:
@@ -109,7 +131,11 @@ def main() -> int:
         print(f"error: standard input is not JSON: {exc}", file=sys.stderr)
         return 2
 
-    version = securo_version(PYPROJECT.read_text())
+    try:
+        version = securo_version(PYPROJECT.read_text())
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     errors = check(compose, version)
     if errors:
         print(
